@@ -1,7 +1,85 @@
 @extends('layouts.app')
 
 @section('content')
-<div class="space-y-6">
+<style>
+    /* Modal Daftar Pembeli Produk (Centered & Clean di Desktop maupun Mobile) */
+    .buyers-modal-backdrop {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 9999;
+        background-color: rgba(17, 24, 39, 0.5);
+        backdrop-filter: blur(2px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+    }
+
+    .buyers-modal-card {
+        background-color: #ffffff;
+        border: 1px solid #EAECEF;
+        border-radius: 16px;
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.14), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
+        width: 100%;
+        max-width: 480px;
+        max-height: 85vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .buyers-summary-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        padding: 14px 16px;
+        background-color: #FAFAFB;
+        border-bottom: 1px solid #F1F3F5;
+    }
+
+    .soft-subcard {
+        background-color: #FAFAFB;
+        border: 1px solid #EAECEF;
+        border-radius: 12px;
+    }
+
+    .soft-empty-box {
+        background-color: #FAFAFB;
+        border: 1px dashed #DCE0E5;
+        border-radius: 12px;
+        padding: 28px 16px;
+        text-align: center;
+    }
+
+    .stack-list > * + * {
+        margin-top: 10px;
+    }
+</style>
+
+<div x-data="{
+    buyersMap: {{ Js::from($pembeliPerProduk) }},
+    selectedProduct: null,
+    openBuyersModal: false,
+
+    showProductBuyers(idProduk) {
+        if (this.buyersMap && this.buyersMap[idProduk]) {
+            this.selectedProduct = this.buyersMap[idProduk];
+            this.openBuyersModal = true;
+        }
+    },
+
+    formatRupiah(val) {
+        return 'Rp ' + new Intl.NumberFormat('id-ID').format(val || 0);
+    },
+
+    formatKg(val) {
+        return Number(val || 0).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + ' kg';
+    }
+}" class="space-y-6">
+
     <!-- Header Halaman -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
@@ -230,10 +308,15 @@
 
             <!-- Daftar Produk -->
             <div class="space-y-2">
-                <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Daftar Produk Terdaftar</h3>
+                <div class="flex items-center justify-between mb-2">
+                    <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider">Daftar Produk Terdaftar</h3>
+                    <span class="text-[11px] text-gray-400">Klik kartu produk untuk lihat riwayat pembeli</span>
+                </div>
+
                 @forelse($produk as $p)
                     @php
                         $fotoUrl = $p->foto ? asset('storage/' . $p->foto) : '';
+                        $buyerCount = isset($pembeliPerProduk[$p->id_produk]) ? count($pembeliPerProduk[$p->id_produk]['pembeli_list']) : 0;
                     @endphp
                     <div x-data="{ 
                         openEdit: {{ old('id_produk') == $p->id_produk && $errors->any() ? 'true' : 'false' }},
@@ -276,7 +359,8 @@
                             if (this.hargaJualRaw) this.hargaJualFormatted = this.formatRupiah(this.hargaJualRaw).formatted;
                         }
                     }" 
-                         class="bg-white border border-border-muted rounded-2xl p-4 shadow-sm hover:border-gray-300 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                         @click="showProductBuyers({{ $p->id_produk }})"
+                         class="bg-white border border-border-muted rounded-2xl p-4 shadow-sm hover:border-[#842529]/40 hover:bg-[#FAFAFB]/60 cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group">
                         
                         <div class="flex items-center gap-3">
                             <!-- Thumbnail Foto Produk -->
@@ -290,9 +374,13 @@
 
                             <div class="space-y-1">
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <span class="font-bold text-gray-900 text-sm">{{ $p->nama_produk }}</span>
+                                    <span class="font-bold text-gray-900 text-sm group-hover:text-[#842529] transition-colors">{{ $p->nama_produk }}</span>
                                     <span class="text-[10px] bg-[#FAE2E2] text-[#842529] font-semibold px-2 py-0.5 rounded-md">
                                         {{ $p->kategori }}
+                                    </span>
+                                    <span class="inline-flex items-center gap-1 text-[10px] bg-gray-100 group-hover:bg-[#FAE2E2]/60 text-gray-600 group-hover:text-[#842529] font-semibold px-2 py-0.5 rounded-md transition-colors">
+                                        <x-lucide-users class="w-3 h-3" />
+                                        <span>{{ $buyerCount }} pembeli</span>
                                     </span>
                                 </div>
                                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
@@ -305,7 +393,7 @@
                             </div>
                         </div>
 
-                        <div class="flex items-center gap-2 self-end sm:self-center">
+                        <div @click.stop class="flex items-center gap-2 self-end sm:self-center">
                             <button @click="openEdit = true" type="button" 
                                     class="inline-flex items-center gap-1 text-amber-700 font-semibold px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition-colors text-xs">
                                 <x-lucide-square-pen class="w-3.5 h-3.5" />
@@ -327,7 +415,7 @@
                         </div>
 
                         <!-- MODAL EDIT PRODUK -->
-                        <div x-show="openEdit" x-cloak style="display: none;" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+                        <div x-show="openEdit" @click.stop x-cloak style="display: none;" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
                             <div @click.away="openEdit = false" class="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto border border-border-muted text-left">
                                 <div class="flex justify-between items-center border-b border-border-muted p-4">
                                     <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
@@ -613,5 +701,115 @@
             </div>
         </div>
     @endif
+
+    <!-- MODAL DAFTAR PELANGGAN YANG PERNAH MEMBELI PRODUK -->
+    <div x-show="openBuyersModal" @click.self="openBuyersModal = false" x-cloak style="display: none;" class="buyers-modal-backdrop">
+        <div class="buyers-modal-card">
+            
+            <!-- Header Modal Produk -->
+            <div style="border-bottom: 1px solid #F1F3F5; padding: 14px 16px;" class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div style="width: 44px; height: 44px; min-width: 44px; border: 1px solid #EAECEF;" class="rounded-xl bg-gray-100 flex items-center justify-center overflow-hidden">
+                        <template x-if="selectedProduct && selectedProduct.foto">
+                            <img :src="selectedProduct.foto" alt="Foto Produk" style="width: 100%; height: 100%; object-fit: cover;">
+                        </template>
+                        <template x-if="!selectedProduct || !selectedProduct.foto">
+                            <x-lucide-beef class="w-5 h-5 text-[#842529]" />
+                        </template>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-[#FAE2E2] text-[#842529]" 
+                                  x-text="selectedProduct ? selectedProduct.kategori : ''"></span>
+                            <span class="text-[11px] font-semibold text-emerald-700" 
+                                  x-text="selectedProduct ? (formatRupiah(selectedProduct.harga_jual) + '/kg') : ''"></span>
+                        </div>
+                        <h3 class="text-sm font-extrabold text-gray-900 truncate mt-0.5" 
+                            x-text="selectedProduct ? selectedProduct.nama_produk : ''"></h3>
+                    </div>
+                </div>
+
+                <button @click="openBuyersModal = false" type="button" class="text-gray-400 hover:text-[#842529] p-1.5 rounded-lg transition-colors flex-shrink-0">
+                    <x-lucide-x class="w-5 h-5" />
+                </button>
+            </div>
+
+            <!-- Ringkasan Pembelian Produk (3 Kolom Rapi) -->
+            <div class="buyers-summary-grid">
+                <div style="border: 1px solid #EAECEF;" class="bg-white rounded-xl p-2.5 text-center">
+                    <p class="text-[10px] font-semibold text-gray-400 uppercase">Pembeli</p>
+                    <p class="text-xs sm:text-sm font-extrabold text-gray-900 mt-0.5" 
+                       x-text="selectedProduct ? (selectedProduct.pembeli_list.length + ' Orang') : '0 Orang'"></p>
+                </div>
+                <div style="border: 1px solid #EAECEF;" class="bg-white rounded-xl p-2.5 text-center">
+                    <p class="text-[10px] font-semibold text-gray-400 uppercase">Terjual</p>
+                    <p class="text-xs sm:text-sm font-extrabold text-[#842529] mt-0.5" 
+                       x-text="selectedProduct ? formatKg(selectedProduct.total_qty) : '0 kg'"></p>
+                </div>
+                <div style="border: 1px solid #EAECEF;" class="bg-white rounded-xl p-2.5 text-center">
+                    <p class="text-[10px] font-semibold text-gray-400 uppercase">Omzet</p>
+                    <p class="text-xs sm:text-sm font-extrabold text-emerald-700 mt-0.5 truncate" 
+                       x-text="selectedProduct ? formatRupiah(selectedProduct.total_omzet) : 'Rp 0'"></p>
+                </div>
+            </div>
+
+            <!-- List Pelanggan yang Pernah Membeli -->
+            <div style="padding: 16px; overflow-y: auto; flex: 1;">
+                <p class="text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-2.5">Riwayat Pelanggan Pembeli</p>
+
+                <template x-if="selectedProduct && selectedProduct.pembeli_list.length > 0">
+                    <div class="stack-list">
+                        <template x-for="(buyer, idx) in selectedProduct.pembeli_list" :key="idx">
+                            <div class="soft-subcard p-3 flex items-center justify-between gap-3 transition-colors">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div style="width: 34px; height: 34px; min-width: 34px;" 
+                                         class="rounded-full bg-[#FAE2E2] text-[#842529] font-extrabold text-xs flex items-center justify-center uppercase"
+                                         x-text="buyer.nama_pelanggan.substring(0, 2)">
+                                    </div>
+                                    <div class="min-w-0">
+                                        <template x-if="buyer.detail_url">
+                                            <a :href="buyer.detail_url" class="text-xs font-bold text-gray-900 hover:text-[#842529] hover:underline truncate block" x-text="buyer.nama_pelanggan"></a>
+                                        </template>
+                                        <template x-if="!buyer.detail_url">
+                                            <p class="text-xs font-bold text-gray-900 truncate" x-text="buyer.nama_pelanggan"></p>
+                                        </template>
+                                        <p class="text-[11px] text-gray-400 truncate" 
+                                           x-text="buyer.jumlah_order + 'x transaksi • Terakhir ' + buyer.terakhir_beli"></p>
+                                    </div>
+                                </div>
+
+                                <div class="text-right flex-shrink-0">
+                                    <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FAE2E2] text-[#842529]" 
+                                          x-text="formatKg(buyer.total_qty)"></span>
+                                    <p class="text-xs font-extrabold text-gray-900 mt-0.5" 
+                                       x-text="formatRupiah(buyer.total_belanja)"></p>
+                                </div>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+
+                <template x-if="!selectedProduct || selectedProduct.pembeli_list.length === 0">
+                    <div class="soft-empty-box">
+                        <x-lucide-users class="w-8 h-8 text-gray-300 mx-auto mb-1.5" />
+                        <p class="text-xs text-gray-400">Belum ada pelanggan yang pernah membeli produk ini.</p>
+                    </div>
+                </template>
+            </div>
+
+            <!-- Footer Modal -->
+            <div style="background-color: #FAFAFB; border-top: 1px solid #F1F3F5; padding: 12px 16px;" class="flex items-center justify-between">
+                <a href="{{ route('transaksi.index') }}" class="text-xs font-bold text-[#842529] hover:underline">
+                    Lihat Semua Pemesanan →
+                </a>
+                <button @click="openBuyersModal = false" type="button" 
+                        class="bg-gray-200 hover:bg-gray-300 text-gray-700 text-xs font-bold px-4 py-1.5 rounded-xl transition-colors">
+                    Tutup
+                </button>
+            </div>
+
+        </div>
+    </div>
+
 </div>
 @endsection

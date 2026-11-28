@@ -118,7 +118,7 @@
                     <a href="{{ route('keuangan.index', ['tab' => 'pengeluaran']) }}" @click="mobileSidebar = false"
                        class="flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all {{ $isPengeluaranActive ? 'bg-[#842529] text-white shadow-sm font-bold' : 'text-gray-600 hover:bg-[#FAE2E2]/60 hover:text-[#842529]' }}">
                         <x-lucide-wallet class="w-4 h-4" />
-                        <span>Pengeluaran</span>
+                        <span>Pengeluaran Operasional</span>
                     </a>
                 </nav>
             </div>
