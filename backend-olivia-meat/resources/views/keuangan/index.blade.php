@@ -313,21 +313,24 @@
                                 </div>
                                 
                                 <!-- Form Komplain / Catatan Pemesanan -->
-                                <form action="{{ route('transaksi.komplain', $p->id_pesanan) }}" method="POST" class="bg-amber-50/70 p-3 border border-amber-200 rounded-xl space-y-2">
-                                    @csrf
-                                    @method('PUT')
-                                    <label class="font-bold text-xs text-amber-900 uppercase flex items-center gap-1">
-                                        <x-lucide-message-square-warning class="w-3.5 h-3.5 text-amber-700" />
-                                        <span>Komplain / Catatan Pemesanan:</span>
-                                    </label>
-                                    <textarea name="catatan" rows="2" placeholder="Catat komplain pembeli atau catatan khusus pemesanan ini..."
-                                              class="w-full bg-white border border-amber-200 rounded-lg p-2 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#842529]">{{ $p->catatan }}</textarea>
-                                    <div class="flex justify-end">
-                                        <button type="submit" class="bg-amber-700 hover:bg-amber-800 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors">
-                                            Simpan Komplain / Catatan
-                                        </button>
-                                    </div>
-                                </form>
+                                <!-- Form Komplain / Catatan Pemesanan -->
+                                <div>
+                                    <h4 class="font-bold text-gray-700 border-b border-border-muted pb-1 mb-2 text-xs uppercase tracking-wider">
+                                        Komplain / Catatan Pemesanan
+                                    </h4>
+                                    <form action="{{ route('transaksi.komplain', $p->id_pesanan) }}" method="POST" class="bg-white border border-border-muted p-3 rounded-xl space-y-2.5">
+                                        @csrf
+                                        @method('PUT')
+                                        <textarea name="catatan" rows="2" placeholder="Catat komplain pembeli atau catatan khusus pemesanan ini..."
+                                                class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#842529]">{{ $p->catatan }}</textarea>
+                                        <div class="flex justify-end">
+                                            <button type="submit" class="inline-flex items-center gap-1.5 bg-[#842529] hover:bg-red-900 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-all active:scale-95">
+                                                <x-lucide-save class="w-3.5 h-3.5" />
+                                                <span>Simpan Catatan</span>
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
                             </div>
 
                             <div class="p-4 border-t border-border-muted bg-gray-50 flex justify-between items-center">
@@ -422,47 +425,49 @@
     @elseif($tab == 'piutang')
         <div class="space-y-4">
             <!-- FORM FILTER TAGIHAN -->
-            <form action="{{ route('keuangan.index') }}" method="GET" class="bg-white border border-border-muted p-3.5 rounded-2xl shadow-sm space-y-2.5">
+            <form action="{{ route('keuangan.index') }}" method="GET" class="bg-white border border-border-muted p-3 rounded-2xl shadow-sm">
                 <input type="hidden" name="tab" value="piutang">
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <select name="filter_piutang_pelanggan" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
-                        <option value="">Semua Pembeli</option>
-                        @foreach($pelanggans ?? [] as $plg)
-                            <option value="{{ $plg->id_pelanggan }}" {{ request('filter_piutang_pelanggan') == $plg->id_pelanggan ? 'selected' : '' }}>
-                                {{ $plg->nama_pelanggan }}
-                            </option>
-                        @endforeach
-                    </select>
+                <div class="flex flex-col sm:flex-row items-center gap-2">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full sm:flex-1">
+                        <select name="filter_piutang_pelanggan" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2 text-xs text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#842529]">
+                            <option value="">Semua Pembeli</option>
+                            @foreach($pelanggans ?? [] as $plg)
+                                <option value="{{ $plg->id_pelanggan }}" {{ request('filter_piutang_pelanggan') == $plg->id_pelanggan ? 'selected' : '' }}>
+                                    {{ $plg->nama_pelanggan }}
+                                </option>
+                            @endforeach
+                        </select>
 
-                    <select name="filter_status_piutang" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
-                        <option value="">Semua Status</option>
-                        <option value="Belum Lunas" {{ request('filter_status_piutang') == 'Belum Lunas' ? 'selected' : '' }}>Belum Lunas</option>
-                        <option value="Sebagian" {{ request('filter_status_piutang') == 'Sebagian' ? 'selected' : '' }}>Sebagian (Cicilan)</option>
-                        <option value="Lunas" {{ request('filter_status_piutang') == 'Lunas' ? 'selected' : '' }}>Lunas</option>
-                    </select>
+                        <select name="filter_status_piutang" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2 text-xs text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#842529]">
+                            <option value="">Semua Status</option>
+                            <option value="Belum Lunas" {{ request('filter_status_piutang') == 'Belum Lunas' ? 'selected' : '' }}>Belum Lunas</option>
+                            <option value="Sebagian" {{ request('filter_status_piutang') == 'Sebagian' ? 'selected' : '' }}>Sebagian (Cicilan)</option>
+                            <option value="Lunas" {{ request('filter_status_piutang') == 'Lunas' ? 'selected' : '' }}>Lunas</option>
+                        </select>
 
-                    <select name="filter_jatuh_tempo" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
-                        <option value="">Semua Jatuh Tempo</option>
-                        <option value="overdue" {{ request('filter_jatuh_tempo') == 'overdue' ? 'selected' : '' }}>Terlambat (Overdue)</option>
-                        <option value="hari_ini" {{ request('filter_jatuh_tempo') == 'hari_ini' ? 'selected' : '' }}>Jatuh Tempo Hari Ini</option>
-                        <option value="aman" {{ request('filter_jatuh_tempo') == 'aman' ? 'selected' : '' }}>Masih Aman</option>
-                    </select>
-                </div>
+                        <select name="filter_jatuh_tempo" class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2 text-xs text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#842529]">
+                            <option value="">Semua Jatuh Tempo</option>
+                            <option value="overdue" {{ request('filter_jatuh_tempo') == 'overdue' ? 'selected' : '' }}>Terlambat (Overdue)</option>
+                            <option value="hari_ini" {{ request('filter_jatuh_tempo') == 'hari_ini' ? 'selected' : '' }}>Jatuh Tempo Hari Ini</option>
+                            <option value="aman" {{ request('filter_jatuh_tempo') == 'aman' ? 'selected' : '' }}>Masih Aman</option>
+                        </select>
+                    </div>
 
-                <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
-                    @if(request()->filled('filter_piutang_pelanggan') || request()->filled('filter_status_piutang') || request()->filled('filter_jatuh_tempo'))
-                        <a href="{{ route('keuangan.index', ['tab' => 'piutang']) }}" 
-                           class="w-full sm:w-auto justify-center bg-gray-100 hover:bg-gray-200 text-gray-600 text-xs px-3.5 py-2.5 rounded-xl font-bold transition-all flex items-center gap-1">
-                            <x-lucide-rotate-ccw class="w-3.5 h-3.5" />
-                            <span>Reset</span>
-                        </a>
-                    @endif
+                    <div class="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                        <button type="submit" class="w-full sm:w-auto justify-center bg-[#842529] hover:bg-red-900 text-white text-xs px-4 py-2 rounded-xl font-bold shadow-sm transition-all active:scale-95 flex items-center gap-1.5">
+                            <x-lucide-filter class="w-3.5 h-3.5" />
+                            <span>Filter</span>
+                        </button>
 
-                    <button type="submit" class="w-full sm:w-auto justify-center bg-[#842529] hover:bg-red-900 text-white text-xs px-4 py-2.5 rounded-xl font-bold shadow-sm transition-all active:scale-95 flex items-center gap-1.5">
-                        <x-lucide-filter class="w-3.5 h-3.5" />
-                        <span>Filter</span>
-                    </button>
+                        @if(request()->filled('filter_piutang_pelanggan') || request()->filled('filter_status_piutang') || request()->filled('filter_jatuh_tempo'))
+                            <a href="{{ route('keuangan.index', ['tab' => 'piutang']) }}" 
+                               class="w-full sm:w-auto justify-center bg-gray-100 hover:bg-gray-200 text-gray-600 text-xs px-3 py-2 rounded-xl font-bold transition-all flex items-center gap-1">
+                                <x-lucide-rotate-ccw class="w-3.5 h-3.5" />
+                                <span>Reset</span>
+                            </a>
+                        @endif
+                    </div>
                 </div>
             </form>
 
@@ -502,14 +507,14 @@
                         
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-2">
-                                <span class="px-2.5 py-1 rounded-lg bg-[#FAE2E2] text-[#842529] font-bold font-mono">
+                                <span class="px-2 py-1 rounded-lg bg-[#FAE2E2] text-[#842529] font-bold font-mono">
                                     {{ $pi->id_pesanan }}
                                 </span>
-                                <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold border {{ $isLunas ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : ($pi->status_piutang == 'Sebagian' ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-rose-50 border-rose-200 text-rose-700') }}">
+                                <span class="px-2 py-1 rounded-lg text-[10px] font-bold border {{ $isLunas ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : ($pi->status_piutang == 'Sebagian' ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-rose-50 border-rose-200 text-rose-700') }}">
                                     {{ $isLunas ? 'Lunas' : $pi->status_piutang }}
                                 </span>
                                 @if($isOverdue)
-                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800">
+                                    <span class="px-2 py-1 rounded-lg text-[10px] font-bold bg-rose-50 border border-rose-200 text-rose-700">
                                         Terlambat
                                     </span>
                                 @endif
@@ -545,7 +550,7 @@
                             @if(!$isLunas)
                                 <button type="button" @click="openBayar = true"
                                         style="background-color: #059669;"
-                                        class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 hover:opacity-90 text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-all active:scale-95 shrink-0">
+                                        class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 hover:opacity-90 text-white px-4 py-2 rounded-xl font-bold text-xs shadow-sm transition-all active:scale-95 shrink-0">
                                     <x-lucide-banknote class="w-4 h-4" />
                                     <span>Bayar</span>
                                 </button>

@@ -2,17 +2,15 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class StokBarang extends Model
 {
-    use HasFactory;
-
     protected $table = 'stok_barangs';
     protected $primaryKey = 'id_stok';
 
     protected $fillable = [
+        'id_produk',
         'jenis_daging',
         'berat',
         'tgl_stok',
@@ -21,4 +19,9 @@ class StokBarang extends Model
         'catatan',
         'is_deleted',
     ];
+
+    public function produk()
+    {
+        return $this->belongsTo(Produk::class, 'id_produk', 'id_produk');
+    }
 }

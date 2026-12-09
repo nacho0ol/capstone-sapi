@@ -108,7 +108,7 @@
                 <label class="block text-xs font-semibold text-gray-700 mb-1">Metode Pembayaran</label>
                 <select x-model="kategoriBayar"
                         class="w-full text-xs bg-gray-50 border border-border-muted p-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white">
-                    <option value="Pending">Pending (Belum Bayar - Default Cash)</option>
+                    <option value="Pending">Pending (Belum Bayar)</option>
                     <option value="Cash">Cash (Langsung Lunas)</option>
                     <option value="Tempo">Tempo (Tagihan)</option>
                 </select>

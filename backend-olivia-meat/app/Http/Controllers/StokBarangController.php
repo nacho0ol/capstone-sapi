@@ -11,14 +11,25 @@ class StokBarangController extends Controller
 {
     public function index(Request $request)
     {
-        $query = StokBarang::where('is_deleted', 0);
+        $query = StokBarang::with(['produk.jagal'])->where('is_deleted', 0);
 
         if ($request->filled('search')) {
             $search = $request->search;
             $query->where(function ($q) use ($search) {
                 $q->where('jenis_daging', 'LIKE', '%' . $search . '%')
-                  ->orWhere('catatan', 'LIKE', '%' . $search . '%');
+                  ->orWhere('catatan', 'LIKE', '%' . $search . '%')
+                  ->orWhereHas('produk', function ($qp) use ($search) {
+                      $qp->where('nama_produk', 'LIKE', '%' . $search . '%')
+                         ->orWhere('kategori', 'LIKE', '%' . $search . '%')
+                         ->orWhereHas('jagal', function ($qj) use ($search) {
+                             $qj->where('nama_jagal', 'LIKE', '%' . $search . '%');
+                         });
+                  });
             });
+        }
+
+        if ($request->filled('filter_produk')) {
+            $query->where('id_produk', $request->filter_produk);
         }
 
         if ($request->filled('filter_status')) {
@@ -34,31 +45,57 @@ class StokBarangController extends Controller
                              ->orderBy('id_stok', 'desc')
                              ->get();
 
+        // Statistik Ringkasan
         $totalBeratTersedia = StokBarang::where('is_deleted', 0)
-                                ->where('status_stok', 'Tersedia')
-                                ->sum('berat');
+            ->where('status_stok', 'Tersedia')
+            ->sum('berat');
 
-        $produks = Produk::where('is_deleted', 0)->orderBy('nama_produk', 'asc')->get();
+        $jumlahBatchTersedia = StokBarang::where('is_deleted', 0)
+            ->where('status_stok', 'Tersedia')
+            ->count();
 
-        return view('stok.index', compact('stokBarangs', 'totalBeratTersedia', 'produks'));
+        $totalBeratKeluar = StokBarang::where('is_deleted', 0)
+            ->where('status_stok', 'Sudah Keluar')
+            ->sum('berat');
+
+        $produks = Produk::with('jagal')
+            ->where('is_deleted', 0)
+            ->orderBy('nama_produk', 'asc')
+            ->get();
+
+        return view('stok.index', compact(
+            'stokBarangs',
+            'totalBeratTersedia',
+            'jumlahBatchTersedia',
+            'totalBeratKeluar',
+            'produks'
+        ));
     }
 
     public function store(Request $request)
     {
+        if ($request->status_stok === 'Tersedia') {
+            $request->merge(['tgl_keluar_stok' => null]);
+        }
+
         $request->validate([
-            'jenis_daging'    => 'required|string|max:100',
+            'id_produk'       => 'required|exists:produks,id_produk',
             'berat'           => 'required|numeric|min:0.01|max:10000',
             'tgl_stok'        => 'required|date',
             'tgl_keluar_stok' => 'nullable|date|after_or_equal:tgl_stok',
             'status_stok'     => 'required|in:Tersedia,Sudah Keluar',
             'catatan'         => 'nullable|string',
         ], [
-            'jenis_daging.required'           => 'Jenis daging wajib diisi.',
+            'id_produk.required'              => 'Silakan pilih produk daging terlebih dahulu.',
+            'id_produk.exists'                => 'Produk yang dipilih tidak valid.',
             'berat.required'                  => 'Berat stok wajib diisi.',
             'berat.min'                       => 'Berat stok minimal 0,01 kg.',
+            'berat.max'                       => 'Berat stok maksimal 10.000 kg.',
             'tgl_stok.required'               => 'Tanggal stok masuk wajib diisi.',
             'tgl_keluar_stok.after_or_equal'  => 'Tanggal keluar stok tidak boleh lebih awal dari tanggal masuk.',
         ]);
+
+        $produk = Produk::findOrFail($request->id_produk);
 
         $tglKeluar = $request->tgl_keluar_stok;
         if ($request->status_stok === 'Sudah Keluar' && empty($tglKeluar)) {
@@ -68,7 +105,8 @@ class StokBarangController extends Controller
         }
 
         StokBarang::create([
-            'jenis_daging'    => $request->jenis_daging,
+            'id_produk'       => $produk->id_produk,
+            'jenis_daging'    => $produk->nama_produk,
             'berat'           => $request->berat,
             'tgl_stok'        => $request->tgl_stok,
             'tgl_keluar_stok' => $tglKeluar,
@@ -82,16 +120,28 @@ class StokBarangController extends Controller
 
     public function update(Request $request, $id)
     {
+        if ($request->status_stok === 'Tersedia') {
+            $request->merge(['tgl_keluar_stok' => null]);
+        }
+
         $request->validate([
-            'jenis_daging'    => 'required|string|max:100',
+            'id_produk'       => 'required|exists:produks,id_produk',
             'berat'           => 'required|numeric|min:0.01|max:10000',
             'tgl_stok'        => 'required|date',
             'tgl_keluar_stok' => 'nullable|date|after_or_equal:tgl_stok',
             'status_stok'     => 'required|in:Tersedia,Sudah Keluar',
             'catatan'         => 'nullable|string',
+        ], [
+            'id_produk.required'              => 'Silakan pilih produk daging terlebih dahulu.',
+            'id_produk.exists'                => 'Produk yang dipilih tidak valid.',
+            'berat.required'                  => 'Berat stok wajib diisi.',
+            'berat.min'                       => 'Berat stok minimal 0,01 kg.',
+            'tgl_stok.required'               => 'Tanggal stok masuk wajib diisi.',
+            'tgl_keluar_stok.after_or_equal'  => 'Tanggal keluar stok tidak boleh lebih awal dari tanggal masuk.',
         ]);
 
         $stok = StokBarang::where('id_stok', $id)->where('is_deleted', 0)->firstOrFail();
+        $produk = Produk::findOrFail($request->id_produk);
 
         $tglKeluar = $request->tgl_keluar_stok;
         if ($request->status_stok === 'Sudah Keluar' && empty($tglKeluar)) {
@@ -101,7 +151,8 @@ class StokBarangController extends Controller
         }
 
         $stok->update([
-            'jenis_daging'    => $request->jenis_daging,
+            'id_produk'       => $produk->id_produk,
+            'jenis_daging'    => $produk->nama_produk,
             'berat'           => $request->berat,
             'tgl_stok'        => $request->tgl_stok,
             'tgl_keluar_stok' => $tglKeluar,

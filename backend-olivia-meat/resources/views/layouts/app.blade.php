@@ -45,26 +45,29 @@
             
             <div class="space-y-6">
                 <!-- Logo & Brand Header -->
-                <div class="flex items-center justify-between px-2 py-2 border-b border-border-muted pb-4">
-                    <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 bg-white rounded-xl flex items-center justify-center p-1 shadow-sm flex-shrink-0 border border-gray-100">
+                <div class="flex items-center justify-between gap-3 border-b border-border-muted pb-4 pt-1">
+                    <div class="flex items-center gap-3 min-w-0 flex-1">
+                        <div class="w-10 h-10 bg-white rounded-xl flex items-center justify-center p-1 shadow-sm shrink-0 border border-gray-100">
                             <img src="{{ asset('images/logo.jpeg') }}" 
-                                 alt="Logo Olivia Meat N Fresh" 
-                                 class="max-h-full max-w-full object-contain"
-                                 onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+                                alt="Logo Olivia Meat N Fresh" 
+                                class="max-h-full max-w-full object-contain"
+                                onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
                             <x-lucide-beef class="w-6 h-6 text-[#842529] hidden" />
                         </div>
-                        <div>
-                            <h1 class="font-extrabold text-sm text-[#842529] leading-tight">Olivia Meat N Fresh</h1>
-                            <p class="text-[10px] text-gray-400 font-medium">Akuntansi & Tagihan</p>
+                        <div class="min-w-0">
+                            <h1 class="font-extrabold text-sm text-[#842529] leading-snug">Olivia Meat N Fresh</h1>
+                            <p class="text-[10px] text-gray-400 font-medium mt-0.5">Akuntansi & Tagihan</p>
                         </div>
                     </div>
 
-                    <!-- Tombol Tutup Sidebar di Mobile -->
-                    <button type="button" @click="mobileSidebar = false" class="md:hidden text-gray-500 hover:text-[#842529] bg-gray-100 hover:bg-gray-200 p-1.5 rounded-lg transition-colors">
-                        <x-lucide-x class="w-5 h-5" />
-                    </button>
-                </div>
+    <!-- Tombol Tutup Sidebar di Mobile -->
+    <button type="button" 
+            @click="mobileSidebar = false" 
+            aria-label="Tutup Menu"
+            class="md:hidden w-8 h-8 shrink-0 flex items-center justify-center text-gray-500 hover:text-[#842529] bg-gray-100 hover:bg-gray-200 rounded-xl transition-colors">
+        <x-lucide-x class="w-4 h-4" />
+    </button>
+</div>
 
                 <!-- Menu Navigasi Sidebar -->
                 @php
