@@ -2,10 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Pesanan;
-use App\Models\PengeluaranHarian;
-use App\Models\Piutang;
 use App\Models\PemasokanDaging;
+use App\Models\PengeluaranHarian;
+use App\Models\Pesanan;
 use App\Models\Produk;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -13,135 +12,165 @@ use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
 {
+    private const CANCELLED_STATUSES = ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'];
+
     public function index(Request $request)
     {
-        // 1. Pemasukan dari Pemesanan Lunas (non-Tempo)
-        $pemasukanLangsung = Pesanan::where('status_bayar', 'Lunas')
-            ->where('metode_bayar', '!=', 'Tempo')
-            ->where('is_deleted', 0)
-            ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-            ->with('detail')
-            ->get()
-            ->sum(function ($pesanan) {
-                return $pesanan->detail->sum('subtotal');
-            });
+        // 1. Pemasukan dari Pemesanan Lunas (non-Tempo) via SQL
+        $pemasukanLangsung = (int) DB::table('pesanan_details')
+            ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->where('pesanans.is_deleted', 0)
+            ->where('pesanan_details.is_deleted', 0)
+            ->where('pesanans.status_bayar', 'Lunas')
+            ->where('pesanans.metode_bayar', '!=', 'Tempo')
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->sum('pesanan_details.subtotal');
 
         // 2. Pemasukan dari cicilan / DP tagihan (Tempo) yang tidak dibatalkan
-        $pemasukanPiutang = Piutang::where('is_deleted', 0)
-            ->whereHas('pesanan', function ($q) {
-                $q->where('is_deleted', 0)
-                  ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan']);
-            })
-            ->sum('jumlah_terbayar');
+        $pemasukanPiutang = (int) DB::table('piutangs')
+            ->join('pesanans', 'piutangs.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->where('piutangs.is_deleted', 0)
+            ->where('pesanans.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->sum('piutangs.jumlah_terbayar');
 
         $totalPemasukan = $pemasukanLangsung + $pemasukanPiutang;
 
-        // 3. Pengeluaran Operasional Harian
-        $totalPengeluaran = PengeluaranHarian::where('is_deleted', 0)->sum('nominal');
+        // 3. Modal / Dibayarkan ke Jagal (selaras dengan KeuanganController: selain Pending/Unpaid)
+        $totalBayarJagal = (int) round((float) DB::table('pesanan_details')
+            ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->join('produks', 'pesanan_details.id_produk', '=', 'produks.id_produk')
+            ->where('pesanans.is_deleted', 0)
+            ->where('pesanan_details.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->where('pesanans.metode_bayar', '!=', 'Pending')
+            ->where(function ($q) {
+                $q->where('pesanans.status_bayar', '!=', 'Unpaid')
+                    ->orWhereExists(function ($sub) {
+                        $sub->select(DB::raw(1))
+                            ->from('piutangs')
+                            ->whereColumn('piutangs.id_pesanan', 'pesanans.id_pesanan')
+                            ->where('piutangs.is_deleted', 0)
+                            ->where('piutangs.jumlah_terbayar', '>', 0);
+                    });
+            })
+            ->sum(DB::raw('pesanan_details.qty * produks.harga_awal')));
 
-        // 4. Laba Bersih & Presentase Keuntungan
-        $labaRugi = $totalPemasukan - $totalPengeluaran;
+        // 4. Pengeluaran Operasional Harian
+        $totalPengeluaran = (int) PengeluaranHarian::where('is_deleted', 0)->sum('nominal');
+
+        // 5. Laba Bersih & Presentase
+        $totalBeban = $totalBayarJagal + $totalPengeluaran;
+        $labaRugi = $totalPemasukan - $totalBeban;
         $persentaseKeuntungan = $totalPemasukan > 0
             ? round(($labaRugi / $totalPemasukan) * 100, 1)
             : 0;
         $persentasePengeluaran = $totalPemasukan > 0
-            ? min(100, max(0, round(($totalPengeluaran / $totalPemasukan) * 100, 1)))
+            ? min(100, max(0, round(($totalBeban / $totalPemasukan) * 100, 1)))
             : 0;
 
-        // 5. Total Tagihan Belum Lunas
-        $totalPiutang = Piutang::whereIn('status_piutang', ['Belum Lunas', 'Sebagian'])
-            ->where('is_deleted', 0)
-            ->whereHas('pesanan', function ($q) {
-                $q->where('is_deleted', 0)
-                  ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan']);
-            })
-            ->sum(DB::raw('total_tagihan - jumlah_terbayar'));
+        // 6. Total Tagihan Belum Lunas
+        $totalPiutang = (int) DB::table('piutangs')
+            ->join('pesanans', 'piutangs.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->whereIn('piutangs.status_piutang', ['Belum Lunas', 'Sebagian'])
+            ->where('piutangs.is_deleted', 0)
+            ->where('pesanans.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->sum(DB::raw('CASE WHEN piutangs.total_tagihan > piutangs.jumlah_terbayar THEN piutangs.total_tagihan - piutangs.jumlah_terbayar ELSE 0 END'));
 
-        // 6. Katalog Produk + Riwayat Pelanggan yang Pernah Membeli Tiap Produk
-        $produks = Produk::with('jagal')
+        // 7. Katalog Produk (tanpa harga_awal) + Riwayat Pembeli via SQL GROUP BY
+        $produks = Produk::with('jagal:id_jagal,nama_jagal')
             ->where('is_deleted', 0)
             ->orderBy('nama_produk', 'asc')
-            ->get();
-
-        $semuaPesananValid = Pesanan::with(['pelanggan', 'detail'])
-            ->where('is_deleted', 0)
-            ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-            ->orderBy('tgl_order', 'desc')
-            ->get();
+            ->get(['id_produk', 'nama_produk', 'kategori', 'harga_jual', 'foto', 'id_jagal']);
 
         $pembeliPerProduk = [];
         foreach ($produks as $prod) {
             $pembeliPerProduk[$prod->id_produk] = [
-                'id_produk'     => $prod->id_produk,
-                'nama_produk'   => $prod->nama_produk,
-                'kategori'      => $prod->kategori,
-                'harga_jual'    => (int) $prod->harga_jual,
-                'foto'          => $prod->foto ? asset('storage/' . $prod->foto) : null,
-                'jagal'         => $prod->jagal->nama_jagal ?? '-',
-                'total_qty'     => 0,
-                'total_omzet'   => 0,
-                'pembeli_list'  => [],
+                'id_produk'    => $prod->id_produk,
+                'nama_produk'  => $prod->nama_produk,
+                'kategori'     => $prod->kategori,
+                'harga_jual'   => (int) $prod->harga_jual,
+                'foto'         => $prod->foto ? asset('storage/' . $prod->foto) : null,
+                'jagal'        => $prod->jagal->nama_jagal ?? '-',
+                'total_qty'    => 0,
+                'total_omzet'  => 0,
+                'pembeli_list' => [],
             ];
         }
 
-        foreach ($semuaPesananValid as $psn) {
-            $pelangganId = $psn->id_pelanggan ?? 'umum';
-            $namaPelanggan = $psn->pelanggan->nama_pelanggan ?? 'Pelanggan Umum';
-            $noHp = $psn->pelanggan->no_hp ?? $psn->pelanggan->no_telp ?? $psn->pelanggan->telepon ?? null;
-            $detailUrl = $psn->id_pelanggan ? route('pelanggan.show', $psn->id_pelanggan) : null;
-            $tglOrder = Carbon::parse($psn->tgl_order)->translatedFormat('d M Y');
+        if ($produks->isNotEmpty()) {
+            $produkIds = $produks->pluck('id_produk')->all();
 
-            foreach ($psn->detail as $det) {
-                $pid = $det->id_produk;
+            $buyerRows = DB::table('pesanan_details')
+                ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+                ->leftJoin('pelanggans', 'pesanans.id_pelanggan', '=', 'pelanggans.id_pelanggan')
+                ->whereIn('pesanan_details.id_produk', $produkIds)
+                ->where('pesanans.is_deleted', 0)
+                ->where('pesanan_details.is_deleted', 0)
+                ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+                ->select(
+                    'pesanan_details.id_produk',
+                    'pesanans.id_pelanggan',
+                    'pelanggans.nama_pelanggan',
+                    'pelanggans.is_deleted as pelanggan_deleted',
+                    DB::raw('COUNT(DISTINCT pesanans.id_pesanan) as jumlah_order'),
+                    DB::raw('SUM(pesanan_details.qty) as total_qty'),
+                    DB::raw('SUM(pesanan_details.subtotal) as total_belanja'),
+                    DB::raw('MAX(pesanans.tgl_order) as terakhir_beli')
+                )
+                ->groupBy(
+                    'pesanan_details.id_produk',
+                    'pesanans.id_pelanggan',
+                    'pelanggans.nama_pelanggan',
+                    'pelanggans.is_deleted'
+                )
+                ->get();
+
+            foreach ($buyerRows as $row) {
+                $pid = $row->id_produk;
                 if (!isset($pembeliPerProduk[$pid])) {
                     continue;
                 }
 
-                $qty = (float) $det->qty;
-                $sub = (int) $det->subtotal;
+                $qty = (float) $row->total_qty;
+                $sub = (int) $row->total_belanja;
 
                 $pembeliPerProduk[$pid]['total_qty'] += $qty;
                 $pembeliPerProduk[$pid]['total_omzet'] += $sub;
+                $pembeliPerProduk[$pid]['pembeli_list'][] = [
+                    'id_pelanggan'   => $row->id_pelanggan,
+                    'nama_pelanggan' => $row->nama_pelanggan ?? 'Pelanggan Umum',
+                    'detail_url'     => ($row->id_pelanggan && (int) ($row->pelanggan_deleted ?? 0) === 0)
+                        ? route('pelanggan.show', $row->id_pelanggan)
+                        : null,
+                    'jumlah_order'   => (int) $row->jumlah_order,
+                    'total_qty'      => round($qty, 2),
+                    'total_belanja'  => $sub,
+                    'terakhir_beli'  => $row->terakhir_beli
+                        ? Carbon::parse($row->terakhir_beli)->locale('id')->translatedFormat('d M Y')
+                        : '-',
+                ];
+            }
 
-                if (!isset($pembeliPerProduk[$pid]['pembeli_list'][$pelangganId])) {
-                    $pembeliPerProduk[$pid]['pembeli_list'][$pelangganId] = [
-                        'id_pelanggan'   => $psn->id_pelanggan,
-                        'nama_pelanggan' => $namaPelanggan,
-                        'no_hp'          => $noHp,
-                        'detail_url'     => $detailUrl,
-                        'jumlah_order'   => 0,
-                        'total_qty'      => 0,
-                        'total_belanja'  => 0,
-                        'terakhir_beli'  => $tglOrder,
-                    ];
-                }
-
-                $pembeliPerProduk[$pid]['pembeli_list'][$pelangganId]['jumlah_order'] += 1;
-                $pembeliPerProduk[$pid]['pembeli_list'][$pelangganId]['total_qty'] += $qty;
-                $pembeliPerProduk[$pid]['pembeli_list'][$pelangganId]['total_belanja'] += $sub;
+            foreach ($pembeliPerProduk as $pid => $item) {
+                $list = $item['pembeli_list'];
+                usort($list, fn ($a, $b) => $b['total_qty'] <=> $a['total_qty']);
+                $pembeliPerProduk[$pid]['pembeli_list'] = $list;
+                $pembeliPerProduk[$pid]['total_qty'] = round($item['total_qty'], 2);
             }
         }
 
-        // Ubah associative array pembeli_list menjadi indexed array terurut berdasarkan total_qty tertinggi
-        foreach ($pembeliPerProduk as $pid => $item) {
-            $list = array_values($item['pembeli_list']);
-            usort($list, fn($a, $b) => $b['total_qty'] <=> $a['total_qty']);
-            $pembeliPerProduk[$pid]['pembeli_list'] = $list;
-            $pembeliPerProduk[$pid]['total_qty'] = round($item['total_qty'], 2);
-        }
-
-        // 7. Data Grafik Omzet & Keuntungan (Per Hari, Per Minggu, Per Tahun + Datepicker)
-        $periode = $request->input('periode', 'tahun'); // 'hari' | 'minggu' | 'tahun'
-        if (!in_array($periode, ['hari', 'minggu', 'tahun'])) {
+        // 8. Data Grafik Omzet & Keuntungan (Per Hari, Per Minggu, Per Tahun + Datepicker)
+        $periode = (string) $request->query('periode', 'tahun');
+        if (!in_array($periode, ['hari', 'minggu', 'tahun'], true)) {
             $periode = 'tahun';
         }
 
-        $tanggalInput = $request->input('tanggal', Carbon::today()->toDateString());
-        try {
-            $anchorDate = Carbon::parse($tanggalInput);
-        } catch (\Exception $e) {
-            $anchorDate = Carbon::today();
-        }
+        $tanggalValid = $this->sanitizeDate($request->query('tanggal'));
+        $anchorDate = $tanggalValid !== null
+            ? Carbon::createFromFormat('!Y-m-d', $tanggalValid)->startOfDay()
+            : Carbon::today();
         $tanggalDipilih = $anchorDate->toDateString();
 
         $chartLabels = [];
@@ -151,139 +180,118 @@ class DashboardController extends Controller
         $periodeLabel = '';
 
         if ($periode === 'hari') {
-            // 14 hari terakhir hingga tanggal yang dipilih pada datepicker
-            $startDate = $anchorDate->copy()->subDays(13)->startOfDay();
-            $endDate = $anchorDate->copy()->endOfDay();
-            $periodeLabel = $startDate->translatedFormat('d M Y') . ' – ' . $endDate->translatedFormat('d M Y');
+            $startDate = $anchorDate->copy()->subDays(13);
+            $endDate = $anchorDate->copy();
+            $periodeLabel = $startDate->locale('id')->translatedFormat('d M Y') . ' – ' . $endDate->locale('id')->translatedFormat('d M Y');
 
-            $pesananRange = Pesanan::with('detail')
-                ->where('is_deleted', 0)
-                ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-                ->whereBetween('tgl_order', [$startDate->toDateString(), $endDate->toDateString()])
-                ->get();
-
-            $pengeluaranRange = PengeluaranHarian::where('is_deleted', 0)
-                ->whereBetween('tgl_pengeluaran', [$startDate->toDateString(), $endDate->toDateString()])
-                ->get();
-
-            $mapPenjualan = [];
-            $mapBerat = [];
-            foreach ($pesananRange as $psn) {
-                $key = Carbon::parse($psn->tgl_order)->toDateString();
-                $mapPenjualan[$key] = ($mapPenjualan[$key] ?? 0) + (int) $psn->detail->sum('subtotal');
-                $mapBerat[$key] = ($mapBerat[$key] ?? 0) + (float) $psn->detail->sum('qty');
-            }
-
-            $mapPengeluaran = [];
-            foreach ($pengeluaranRange as $png) {
-                $key = Carbon::parse($png->tgl_pengeluaran)->toDateString();
-                $mapPengeluaran[$key] = ($mapPengeluaran[$key] ?? 0) + (int) $png->nominal;
-            }
+            $agg = $this->getChartAggregates($startDate->toDateString(), $endDate->toDateString());
 
             for ($i = 0; $i < 14; $i++) {
                 $d = $startDate->copy()->addDays($i);
                 $key = $d->toDateString();
-                $omzet = $mapPenjualan[$key] ?? 0;
-                $keluar = $mapPengeluaran[$key] ?? 0;
+                $omzet = $agg['penjualan'][$key] ?? 0;
+                $modal = $agg['modal_jagal'][$key] ?? 0;
+                $keluar = $agg['pengeluaran'][$key] ?? 0;
 
-                $chartLabels[] = $d->translatedFormat('d M');
+                $chartLabels[] = $d->locale('id')->translatedFormat('d M');
                 $chartPenjualan[] = $omzet;
-                $chartKeuntungan[] = $omzet - $keluar;
-                $chartBerat[] = $mapBerat[$key] ?? 0;
+                $chartKeuntungan[] = $omzet - $modal - $keluar;
+                $chartBerat[] = round($agg['berat'][$key] ?? 0, 2);
             }
         } elseif ($periode === 'minggu') {
-            // 8 minggu terakhir hingga minggu dari tanggal yang dipilih
             $endOfTargetWeek = $anchorDate->copy()->endOfWeek(Carbon::SUNDAY);
             $startOfFirstWeek = $endOfTargetWeek->copy()->subWeeks(7)->startOfWeek(Carbon::MONDAY);
-            $periodeLabel = '8 Minggu (' . $startOfFirstWeek->translatedFormat('d M') . ' – ' . $endOfTargetWeek->translatedFormat('d M Y') . ')';
+            $periodeLabel = '8 Minggu (' . $startOfFirstWeek->locale('id')->translatedFormat('d M') . ' – ' . $endOfTargetWeek->locale('id')->translatedFormat('d M Y') . ')';
 
-            $pesananRange = Pesanan::with('detail')
-                ->where('is_deleted', 0)
-                ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-                ->whereBetween('tgl_order', [$startOfFirstWeek->toDateString(), $endOfTargetWeek->toDateString()])
-                ->get();
-
-            $pengeluaranRange = PengeluaranHarian::where('is_deleted', 0)
-                ->whereBetween('tgl_pengeluaran', [$startOfFirstWeek->toDateString(), $endOfTargetWeek->toDateString()])
-                ->get();
+            $agg = $this->getChartAggregates($startOfFirstWeek->toDateString(), $endOfTargetWeek->toDateString());
 
             for ($w = 0; $w < 8; $w++) {
-                $wStart = $startOfFirstWeek->copy()->addWeeks($w)->startOfDay();
-                $wEnd = $wStart->copy()->endOfWeek(Carbon::SUNDAY)->endOfDay();
+                $wStart = $startOfFirstWeek->copy()->addWeeks($w);
+                $wEnd = $wStart->copy()->endOfWeek(Carbon::SUNDAY);
 
                 $omzet = 0;
-                $berat = 0;
-                foreach ($pesananRange as $psn) {
-                    $tgl = Carbon::parse($psn->tgl_order);
-                    if ($tgl->betweenIncluded($wStart, $wEnd)) {
-                        $omzet += (int) $psn->detail->sum('subtotal');
-                        $berat += (float) $psn->detail->sum('qty');
-                    }
-                }
-
+                $modal = 0;
                 $keluar = 0;
-                foreach ($pengeluaranRange as $png) {
-                    $tgl = Carbon::parse($png->tgl_pengeluaran);
-                    if ($tgl->betweenIncluded($wStart, $wEnd)) {
-                        $keluar += (int) $png->nominal;
-                    }
+                $berat = 0.0;
+
+                $cursor = $wStart->copy();
+                while ($cursor->lte($wEnd)) {
+                    $key = $cursor->toDateString();
+                    $omzet += $agg['penjualan'][$key] ?? 0;
+                    $modal += $agg['modal_jagal'][$key] ?? 0;
+                    $keluar += $agg['pengeluaran'][$key] ?? 0;
+                    $berat += $agg['berat'][$key] ?? 0.0;
+                    $cursor->addDay();
                 }
 
-                $chartLabels[] = $wStart->translatedFormat('d/m') . '-' . $wEnd->translatedFormat('d/m');
+                $chartLabels[] = $wStart->format('d/m') . '-' . $wEnd->format('d/m');
                 $chartPenjualan[] = $omzet;
-                $chartKeuntungan[] = $omzet - $keluar;
-                $chartBerat[] = $berat;
+                $chartKeuntungan[] = $omzet - $modal - $keluar;
+                $chartBerat[] = round($berat, 2);
             }
         } else {
-            // Mode 'tahun': Jan - Des pada tahun dari tanggal yang dipilih
             $tahunDipilih = $anchorDate->year;
             $periodeLabel = 'Tahun ' . $tahunDipilih;
 
-            $pesananTahunIni = Pesanan::with('detail')
-                ->where('is_deleted', 0)
-                ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-                ->whereYear('tgl_order', $tahunDipilih)
-                ->get();
-
-            $pengeluaranTahunIni = PengeluaranHarian::where('is_deleted', 0)
-                ->whereYear('tgl_pengeluaran', $tahunDipilih)
-                ->get();
+            $agg = $this->getChartAggregates("{$tahunDipilih}-01-01", "{$tahunDipilih}-12-31");
 
             $chartLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
             $chartPenjualan = array_fill(0, 12, 0);
-            $chartKeuntungan = array_fill(0, 12, 0);
-            $chartBerat = array_fill(0, 12, 0);
-
-            foreach ($pesananTahunIni as $psn) {
-                $bulanIdx = Carbon::parse($psn->tgl_order)->month - 1;
-                $chartPenjualan[$bulanIdx] += (int) $psn->detail->sum('subtotal');
-                $chartBerat[$bulanIdx] += (float) $psn->detail->sum('qty');
-            }
-
+            $modalPerBulan = array_fill(0, 12, 0);
             $pengeluaranPerBulan = array_fill(0, 12, 0);
-            foreach ($pengeluaranTahunIni as $png) {
-                $bulanIdx = Carbon::parse($png->tgl_pengeluaran)->month - 1;
-                $pengeluaranPerBulan[$bulanIdx] += (int) $png->nominal;
+            $chartBerat = array_fill(0, 12, 0.0);
+
+            foreach ($agg['penjualan'] as $tgl => $val) {
+                $idx = (int) substr($tgl, 5, 2) - 1;
+                if ($idx >= 0 && $idx < 12) {
+                    $chartPenjualan[$idx] += $val;
+                }
+            }
+            foreach ($agg['modal_jagal'] as $tgl => $val) {
+                $idx = (int) substr($tgl, 5, 2) - 1;
+                if ($idx >= 0 && $idx < 12) {
+                    $modalPerBulan[$idx] += $val;
+                }
+            }
+            foreach ($agg['berat'] as $tgl => $val) {
+                $idx = (int) substr($tgl, 5, 2) - 1;
+                if ($idx >= 0 && $idx < 12) {
+                    $chartBerat[$idx] += $val;
+                }
+            }
+            foreach ($agg['pengeluaran'] as $tgl => $val) {
+                $idx = (int) substr($tgl, 5, 2) - 1;
+                if ($idx >= 0 && $idx < 12) {
+                    $pengeluaranPerBulan[$idx] += $val;
+                }
             }
 
             for ($i = 0; $i < 12; $i++) {
-                $chartKeuntungan[$i] = $chartPenjualan[$i] - $pengeluaranPerBulan[$i];
+                $chartKeuntungan[] = $chartPenjualan[$i] - $modalPerBulan[$i] - $pengeluaranPerBulan[$i];
+                $chartBerat[$i] = round($chartBerat[$i], 2);
             }
         }
 
         $totalOmzetPeriode = array_sum($chartPenjualan);
 
-        // 8. Daftar Pemesanan Hari Ini
-        $orderanHariIni = Pesanan::with(['pelanggan', 'detail.produk'])
+        // 9. Daftar Pemesanan & Pengadaan Hari Ini
+        $today = Carbon::today()->toDateString();
+
+        $orderanHariIni = Pesanan::with([
+                'pelanggan:id_pelanggan,nama_pelanggan',
+                'detail' => fn ($q) => $q->where('is_deleted', 0)->with('produk:id_produk,nama_produk'),
+            ])
             ->where('is_deleted', 0)
-            ->whereDate('tgl_order', Carbon::today())
+            ->whereDate('tgl_order', $today)
             ->orderBy('id_pesanan', 'desc')
             ->get();
 
-        // 9. Daftar Pengadaan Produk Hari Ini
-        $pemasokanHariIni = PemasokanDaging::with(['produk', 'jagal'])
+        $pemasokanHariIni = PemasokanDaging::with([
+                'produk:id_produk,nama_produk',
+                'jagal:id_jagal,nama_jagal',
+            ])
             ->where('is_deleted', 0)
-            ->whereDate('tgl_pemasokan', Carbon::today())
+            ->whereDate('tgl_pemasokan', $today)
             ->orderBy('id_pemasokan', 'desc')
             ->get();
 
@@ -292,6 +300,7 @@ class DashboardController extends Controller
             'persentaseKeuntungan',
             'persentasePengeluaran',
             'totalPemasukan',
+            'totalBayarJagal',
             'totalPengeluaran',
             'totalPiutang',
             'produks',
@@ -307,5 +316,83 @@ class DashboardController extends Controller
             'orderanHariIni',
             'pemasokanHariIni'
         ));
+    }
+
+    private function getChartAggregates(string $startDate, string $endDate): array
+    {
+        $salesRows = DB::table('pesanan_details')
+            ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->join('produks', 'pesanan_details.id_produk', '=', 'produks.id_produk')
+            ->where('pesanans.is_deleted', 0)
+            ->where('pesanan_details.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->where('pesanans.metode_bayar', '!=', 'Pending')
+            ->where(function ($q) {
+                $q->where('pesanans.status_bayar', '!=', 'Unpaid')
+                    ->orWhereExists(function ($sub) {
+                        $sub->select(DB::raw(1))
+                            ->from('piutangs')
+                            ->whereColumn('piutangs.id_pesanan', 'pesanans.id_pesanan')
+                            ->where('piutangs.is_deleted', 0)
+                            ->where('piutangs.jumlah_terbayar', '>', 0);
+                    });
+            })
+            ->whereBetween('pesanans.tgl_order', [$startDate, $endDate])
+            ->select(
+                'pesanans.tgl_order as tgl',
+                DB::raw('SUM(pesanan_details.subtotal) as omzet'),
+                DB::raw('SUM(pesanan_details.qty * produks.harga_awal) as modal_jagal'),
+                DB::raw('SUM(pesanan_details.qty) as berat')
+            )
+            ->groupBy('pesanans.tgl_order')
+            ->get();
+
+        $expenseRows = DB::table('pengeluaran_harians')
+            ->where('is_deleted', 0)
+            ->whereBetween('tgl_pengeluaran', [$startDate, $endDate])
+            ->select('tgl_pengeluaran as tgl', DB::raw('SUM(nominal) as total'))
+            ->groupBy('tgl_pengeluaran')
+            ->get();
+
+        $penjualan = [];
+        $modal_jagal = [];
+        $berat = [];
+        foreach ($salesRows as $row) {
+            $key = substr((string) $row->tgl, 0, 10);
+            $penjualan[$key] = ($penjualan[$key] ?? 0) + (int) $row->omzet;
+            $modal_jagal[$key] = ($modal_jagal[$key] ?? 0) + (int) round((float) $row->modal_jagal);
+            $berat[$key] = ($berat[$key] ?? 0.0) + (float) $row->berat;
+        }
+
+        $pengeluaran = [];
+        foreach ($expenseRows as $row) {
+            $key = substr((string) $row->tgl, 0, 10);
+            $pengeluaran[$key] = ($pengeluaran[$key] ?? 0) + (int) $row->total;
+        }
+
+        return [
+            'penjualan' => $penjualan,
+            'modal_jagal' => $modal_jagal,
+            'berat' => $berat,
+            'pengeluaran' => $pengeluaran,
+        ];
+    }
+
+    private function sanitizeDate($value): ?string
+    {
+        if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
+            return null;
+        }
+
+        if ($value < '2015-01-01' || $value > '2100-12-31') {
+            return null;
+        }
+
+        try {
+            $parsed = Carbon::createFromFormat('!Y-m-d', $value);
+            return $parsed && $parsed->format('Y-m-d') === $value ? $value : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

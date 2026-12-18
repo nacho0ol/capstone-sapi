@@ -57,7 +57,7 @@
                     </div>
 
                     <div class="w-full sm:w-44">
-                        <input type="date" name="filter_laba_tanggal" value="{{ request('filter_laba_tanggal') }}" 
+                        <input type="date" name="filter_laba_tanggal" min="2015-01-01" max="2100-12-31" value="{{ request('filter_laba_tanggal') }}" 
                                class="w-full bg-gray-50 border border-border-muted rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
                     </div>
 
@@ -101,7 +101,7 @@
                     <div>
                         <p class="text-xs font-medium text-gray-500 mb-1">Uang Masuk dari Pemesanan</p>
                         <p class="text-lg font-bold text-emerald-700">Rp {{ number_format($totalPemasukan, 0, ',', '.') }}</p>
-                        <p class="text-[10px] text-gray-400 mt-0.5">Pemesanan berstatus Lunas</p>
+                        <p class="text-[10px] text-gray-400 mt-0.5">Lunas non-Tempo + DP/cicilan tagihan</p>
                     </div>
                     <div class="w-10 h-10 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center justify-center text-emerald-600 flex-shrink-0">
                         <x-lucide-arrow-down-left class="w-5 h-5" />
@@ -112,7 +112,7 @@
                     <div>
                         <p class="text-xs font-medium text-gray-500 mb-1">Dibayarkan ke Jagal</p>
                         <p class="text-lg font-bold text-[#842529]">Rp {{ number_format($totalBayarJagal, 0, ',', '.') }}</p>
-                        <p class="text-[10px] text-gray-400 mt-0.5">Otomatis dari qty × modal</p>
+                        <p class="text-[10px] text-gray-400 mt-0.5">Qty × modal (selain Pending/Unpaid)</p>
                     </div>
                     <div class="w-10 h-10 bg-[#FAE2E2] border border-red-100 rounded-xl flex items-center justify-center text-[#842529] flex-shrink-0">
                         <x-lucide-beef class="w-5 h-5" />
@@ -147,6 +147,7 @@
                         </span>
                         <input type="text" 
                                name="search_pesanan" 
+                               maxlength="100"
                                value="{{ request('search_pesanan') }}" 
                                placeholder="Cari No. Nota, pembeli, status bayar, atau komplain..." 
                                class="w-full pl-9 pr-4 py-2.5 bg-white border border-border-muted rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
@@ -202,10 +203,10 @@
                 </div>
             </form>
 
-            @foreach($pesanan as $p)
+            @forelse($pesanan as $p)
                 @php
-                    $statusLower = strtolower($p->status_pemesanan);
-                    $isCancelled = in_array($statusLower, ['ditolak', 'dibatalkan']);
+                    $statusLower = strtolower((string) $p->status_pemesanan);
+                    $isCancelled = in_array($statusLower, ['ditolak', 'dibatalkan'], true);
                     $isCompleted = $statusLower === 'selesai';
                     $statusLabel = $isCancelled ? 'Dibatalkan' : ucfirst($p->status_pemesanan);
                     $statusBadgeClass = $statusLower === 'diterima'
@@ -215,8 +216,14 @@
                             : ($isCancelled
                                 ? 'bg-rose-50 border-rose-200 text-rose-700'
                                 : 'bg-amber-50 border-amber-200 text-amber-700'));
+                    $sisaRiwayat = $p->piutang
+                        ? max(0, (int) $p->piutang->total_tagihan - (int) $p->piutang->jumlah_terbayar)
+                        : 0;
+                    $hasRiwayatPayError = session('error_modal_id') == $p->id_pesanan && $errors->any();
+                    $oldRiwayatRaw = $hasRiwayatPayError ? old('nominal_bayar', '') : '';
+                    $oldRiwayatSafe = is_numeric($oldRiwayatRaw) ? (string) (int) $oldRiwayatRaw : '';
                 @endphp
-                <div x-data="{ showDetail: false }">
+                <div x-data="{ showDetail: @js($hasRiwayatPayError) }">
                     <div @click="showDetail = true" 
                          class="cursor-pointer bg-white border border-border-muted rounded-2xl p-4 text-xs shadow-sm flex justify-between items-center hover:border-gray-400 hover:shadow-md transition-all {{ $isCancelled ? 'opacity-75' : '' }}">
                         <div class="space-y-1">
@@ -313,20 +320,22 @@
                                 </div>
                                 
                                 <!-- Form Komplain / Catatan Pemesanan -->
-                                <!-- Form Komplain / Catatan Pemesanan -->
                                 <div>
                                     <h4 class="font-bold text-gray-700 border-b border-border-muted pb-1 mb-2 text-xs uppercase tracking-wider">
                                         Komplain / Catatan Pemesanan
                                     </h4>
-                                    <form action="{{ route('transaksi.komplain', $p->id_pesanan) }}" method="POST" class="bg-white border border-border-muted p-3 rounded-xl space-y-2.5">
+                                    <form x-data="{ submitting: false }" @submit="submitting = true"
+                                          action="{{ route('transaksi.komplain', $p->id_pesanan) }}" method="POST"
+                                          class="bg-white border border-border-muted p-3 rounded-xl space-y-2.5">
                                         @csrf
                                         @method('PUT')
-                                        <textarea name="catatan" rows="2" placeholder="Catat komplain pembeli atau catatan khusus pemesanan ini..."
-                                                class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#842529]">{{ $p->catatan }}</textarea>
+                                        <textarea name="catatan" rows="2" maxlength="500" placeholder="Catat komplain pembeli atau catatan khusus pemesanan ini (maks. 500 karakter)..."
+                                                  class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#842529]">{{ $p->catatan }}</textarea>
                                         <div class="flex justify-end">
-                                            <button type="submit" class="inline-flex items-center gap-1.5 bg-[#842529] hover:bg-red-900 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-all active:scale-95">
+                                            <button type="submit" :disabled="submitting"
+                                                    class="inline-flex items-center gap-1.5 bg-[#842529] hover:bg-red-900 disabled:opacity-60 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-all active:scale-95">
                                                 <x-lucide-save class="w-3.5 h-3.5" />
-                                                <span>Simpan Catatan</span>
+                                                <span x-text="submitting ? 'Menyimpan...' : 'Simpan Catatan'">Simpan Catatan</span>
                                             </button>
                                         </div>
                                     </form>
@@ -349,9 +358,9 @@
 
                                     <button type="button" 
                                             @click="$dispatch('confirm-action', { 
-                                                action: '{{ route('transaksi.cancel', $p->id_pesanan) }}', 
+                                                action: @js(route('transaksi.cancel', $p->id_pesanan)), 
                                                 title: 'Batalkan Pemesanan', 
-                                                message: 'Apakah Anda yakin ingin membatalkan pemesanan #{{ $p->id_pesanan }}?', 
+                                                message: @js('Apakah Anda yakin ingin membatalkan pemesanan #' . $p->id_pesanan . '?'), 
                                                 method: 'POST',
                                                 confirmText: 'Ya, Batalkan',
                                                 confirmClass: 'bg-rose-600 hover:bg-rose-700'
@@ -368,49 +377,73 @@
                                 @endif
                             </div>
 
-                            @if(!$isCancelled && $p->metode_bayar == 'Tempo' && $p->status_bayar != 'Lunas' && $p->piutang)
-                                <div class="p-4 bg-sky-50 border-t border-sky-200 space-y-2">
-                                    <h4 class="text-xs font-bold text-sky-900 uppercase tracking-wider flex items-center gap-1.5">
-                                        <x-lucide-credit-card class="w-4 h-4 text-sky-700" />
-                                        <span>Update Pembayaran Tagihan</span>
-                                    </h4>
+                            @if(!$isCancelled && $p->metode_bayar == 'Tempo' && $p->status_bayar != 'Lunas' && $p->piutang && $sisaRiwayat > 0)
+                                <div class="p-4 bg-sky-50 border-t border-sky-200 space-y-2"
+                                     x-data="{
+                                         sisaMaks: @js($sisaRiwayat),
+                                         nominalRaw: @js($oldRiwayatSafe),
+                                         nominalFormatted: '',
+                                         submitting: false,
+                                         formatRupiah(val) {
+                                             let number = String(val).replace(/\D/g, '').slice(0, 12);
+                                             if (!number) return { raw: '', formatted: '' };
+                                             if (parseInt(number, 10) > this.sisaMaks) number = String(this.sisaMaks);
+                                             return { raw: number, formatted: new Intl.NumberFormat('id-ID').format(Number(number)) };
+                                         },
+                                         isiLunas() {
+                                             let res = this.formatRupiah(this.sisaMaks);
+                                             this.nominalRaw = res.raw;
+                                             this.nominalFormatted = res.formatted;
+                                         },
+                                         init() {
+                                             if (this.nominalRaw) {
+                                                 this.nominalFormatted = this.formatRupiah(this.nominalRaw).formatted;
+                                             }
+                                         }
+                                     }">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <h4 class="text-xs font-bold text-sky-900 uppercase tracking-wider flex items-center gap-1.5">
+                                            <x-lucide-credit-card class="w-4 h-4 text-sky-700" />
+                                            <span>Update Pembayaran Tagihan</span>
+                                        </h4>
+                                        <button type="button" @click="isiLunas()" class="text-[11px] font-bold text-[#842529] hover:underline">
+                                            Lunasi Sisa
+                                        </button>
+                                    </div>
+
+                                    @if($hasRiwayatPayError)
+                                        <div class="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-xl text-xs">
+                                            <ul class="list-disc pl-4 space-y-0.5">
+                                                @foreach($errors->all() as $err)
+                                                    <li>{{ $err }}</li>
+                                                @endforeach
+                                            </ul>
+                                        </div>
+                                    @endif
                                     
                                     <div class="flex justify-between text-xs text-sky-800">
                                         <span>Telah Dibayar: <strong>Rp {{ number_format($p->piutang->jumlah_terbayar, 0, ',', '.') }}</strong></span>
-                                        <span>Sisa Tagihan: <strong class="text-[#842529]">Rp {{ number_format($p->piutang->total_tagihan - $p->piutang->jumlah_terbayar, 0, ',', '.') }}</strong></span>
+                                        <span>Sisa Tagihan: <strong class="text-[#842529]">Rp {{ number_format($sisaRiwayat, 0, ',', '.') }}</strong></span>
                                     </div>
 
-                                    <form action="{{ route('piutang.bayar', $p->id_pesanan) }}" method="POST" 
-                                          x-data="{
-                                              nominalRaw: '',
-                                              nominalFormatted: '',
-                                              formatRupiah(val) {
-                                                  let number = String(val).replace(/\D/g, '');
-                                                  if (!number) return { raw: '', formatted: '' };
-                                                  let formatted = new Intl.NumberFormat('id-ID').format(number);
-                                                  return { raw: number, formatted: formatted };
-                                              }
-                                          }" 
-                                          class="flex gap-2 pt-1">
+                                    <form action="{{ route('piutang.bayar', $p->id_pesanan) }}" method="POST" @submit="submitting = true" class="flex gap-2 pt-1">
                                         @csrf
                                         <div class="flex-1">
                                             <input type="text" 
-                                                   :value="nominalFormatted"
-                                                   @input="
-                                                       let res = formatRupiah($event.target.value); 
-                                                       nominalRaw = res.raw; 
-                                                       nominalFormatted = res.formatted;
-                                                       $event.target.value = res.formatted;
-                                                   "
-                                                   class="w-full bg-white border border-sky-300 rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all" 
-                                                   placeholder="Masukkan nominal bayar..." required>
+                                                   inputmode="numeric"
+                                                   maxlength="15"
+                                                   x-model="nominalFormatted"
+                                                   @input="let res = formatRupiah($event.target.value); nominalRaw = res.raw; nominalFormatted = res.formatted;"
+                                                   class="w-full bg-white border {{ $errors->has('nominal_bayar') && $hasRiwayatPayError ? 'border-rose-500' : 'border-sky-300' }} rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all" 
+                                                   placeholder="Minimal Rp 1.000..." required>
                                             
                                             <input type="hidden" name="nominal_bayar" :value="nominalRaw">
                                         </div>
 
-                                        <button type="submit" class="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow transition-colors flex items-center gap-1 active:scale-95">
+                                        <button type="submit" :disabled="submitting"
+                                                class="bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow transition-colors flex items-center gap-1 active:scale-95">
                                             <x-lucide-check-check class="w-4 h-4" />
-                                            <span>Bayar</span>
+                                            <span x-text="submitting ? '...' : 'Bayar'">Bayar</span>
                                         </button>
                                     </form>
                                 </div>
@@ -418,7 +451,16 @@
                         </div>
                     </div>
                 </div>
-            @endforeach
+            @empty
+                <div class="text-center bg-white rounded-2xl border border-border-muted py-12 shadow-sm">
+                    <x-lucide-history class="w-10 h-10 text-gray-300 mx-auto mb-2" />
+                    <p class="text-gray-400 text-xs">Tidak ada data payment yang sesuai dengan filter.</p>
+                </div>
+            @endforelse
+
+            <div class="pt-2">
+                {{ $pesanan->links() }}
+            </div>
         </div>
 
     <!-- ================= ISI TAB 3: TAGIHAN ================= -->
@@ -471,8 +513,161 @@
                 </div>
             </form>
 
-            <!-- DAFTAR TAGIHAN -->
+            <!-- BAGIAN: BELUM DIBAYAR (PENDING / UNPAID) -->
+            @if(isset($pesananPending) && $pesananPending->isNotEmpty())
+                <div class="space-y-3">
+                    <div>
+                        <h3 class="text-xs font-bold text-gray-800 uppercase tracking-wider flex items-center gap-1.5">
+                            <x-lucide-receipt class="w-4 h-4 text-amber-600" />
+                            <span>Belum Dibayar / Pending ({{ $pesananPending->count() }})</span>
+                        </h3>
+                        <p class="text-[11px] text-gray-500 mt-0.5">
+                            Pilih metode pembayaran lalu tandai Lunas agar langsung masuk ke pemasukan.
+                        </p>
+                    </div>
+
+                    @foreach($pesananPending as $pd)
+                        @php
+                            $totalPending = (int) round((float) $pd->detail->sum('subtotal'));
+                            $hasPendingError = (string) session('error_modal_pending_id', '') === (string) $pd->id_pesanan && $errors->any();
+                            $initMetode = $hasPendingError ? (string) old('metode_bayar', 'Cash Tunai') : 'Cash Tunai';
+                        @endphp
+
+                        <div x-data="{ openPending: @js($hasPendingError), submitting: false }"
+                             class="bg-white border border-border-muted rounded-2xl p-4 text-xs shadow-sm space-y-3">
+
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="px-2 py-1 rounded-lg bg-[#FAE2E2] text-[#842529] font-bold font-mono">
+                                        {{ $pd->id_pesanan }}
+                                    </span>
+                                    <span class="px-2 py-1 rounded-lg text-[10px] font-bold border bg-amber-50 border-amber-200 text-amber-700">
+                                        Pending
+                                    </span>
+                                    <span class="px-2 py-1 rounded-lg text-[10px] font-bold border bg-rose-50 border-rose-200 text-rose-700">
+                                        Unpaid
+                                    </span>
+                                </div>
+
+                                <span class="text-[11px] text-gray-500 flex items-center gap-1">
+                                    <x-lucide-calendar class="w-3.5 h-3.5" />
+                                    <span>Pesan: {{ \Carbon\Carbon::parse($pd->tgl_order)->locale('id')->translatedFormat('d M Y') }}</span>
+                                </span>
+                            </div>
+
+                            <div class="flex items-center gap-1.5 text-gray-800 font-bold text-sm">
+                                <x-lucide-user class="w-4 h-4 text-gray-400" />
+                                <span>{{ $pd->pelanggan->nama_pelanggan ?? 'Pembeli Umum' }}</span>
+                            </div>
+
+                            <div class="bg-gray-50 border border-border-muted rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="space-y-1">
+                                    <p class="text-gray-500">
+                                        Total Tagihan: <strong class="text-gray-900">Rp {{ number_format($totalPending, 0, ',', '.') }}</strong>
+                                    </p>
+                                    <p class="text-gray-500">
+                                        Metode Bayar: <strong class="text-amber-700">Belum Dipilih</strong>
+                                    </p>
+                                </div>
+
+                                @if($totalPending > 0)
+                                    <button type="button" @click="openPending = true"
+                                            style="background-color: #059669;"
+                                            class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 hover:opacity-90 text-white px-4 py-2 rounded-xl font-bold text-xs shadow-sm transition-all active:scale-95 shrink-0">
+                                        <x-lucide-banknote class="w-4 h-4" />
+                                        <span>Tandai Lunas</span>
+                                    </button>
+                                @else
+                                    <a href="{{ route('transaksi.edit', $pd->id_pesanan) }}"
+                                       class="text-[11px] font-bold text-[#842529] hover:underline shrink-0">
+                                        Lengkapi Item Dulu →
+                                    </a>
+                                @endif
+                            </div>
+
+                            @if($totalPending > 0)
+                                <div x-show="openPending" x-cloak style="display: none;"
+                                     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+                                    <div @click.away="openPending = false"
+                                         class="bg-white rounded-2xl shadow-xl w-full max-w-md border border-border-muted overflow-hidden text-left">
+                                        <div class="flex justify-between items-center border-b border-border-muted p-4">
+                                            <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
+                                                <x-lucide-check-circle-2 class="w-4 h-4 text-emerald-600" />
+                                                <span>Konfirmasi Pembayaran</span>
+                                            </h3>
+                                            <button type="button" @click="openPending = false" class="text-gray-400 hover:text-[#842529] p-1 rounded-lg">
+                                                <x-lucide-x class="w-5 h-5" />
+                                            </button>
+                                        </div>
+
+                                        <form action="{{ route('piutang.bayar-pending', $pd->id_pesanan) }}" method="POST" @submit="submitting = true" class="p-4 space-y-3">
+                                            @csrf
+
+                                            @if($hasPendingError)
+                                                <div class="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-xl text-xs">
+                                                    <ul class="list-disc pl-4 space-y-0.5">
+                                                        @foreach($errors->all() as $err)
+                                                            <li>{{ $err }}</li>
+                                                        @endforeach
+                                                    </ul>
+                                                </div>
+                                            @endif
+
+                                            <div class="bg-gray-50 border border-border-muted rounded-xl p-3 space-y-1 text-xs">
+                                                <div class="flex justify-between">
+                                                    <span class="text-gray-500">Order:</span>
+                                                    <strong class="text-gray-800">{{ $pd->id_pesanan }}</strong>
+                                                </div>
+                                                <div class="flex justify-between">
+                                                    <span class="text-gray-500">Pembeli:</span>
+                                                    <strong class="text-gray-800">{{ $pd->pelanggan->nama_pelanggan ?? 'Umum' }}</strong>
+                                                </div>
+                                                <div class="flex justify-between">
+                                                    <span class="text-gray-500">Total:</span>
+                                                    <strong class="text-[#842529]">Rp {{ number_format($totalPending, 0, ',', '.') }}</strong>
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <label class="block text-xs font-semibold text-gray-700 mb-1">Metode Pembayaran</label>
+                                                <select name="metode_bayar" required
+                                                        class="w-full text-xs bg-gray-50 border border-border-muted p-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#842529]">
+                                                    <option value="Cash Tunai" {{ $initMetode === 'Cash Tunai' ? 'selected' : '' }}>Cash Tunai</option>
+                                                    <option value="Cash Transfer" {{ $initMetode === 'Cash Transfer' ? 'selected' : '' }}>Cash Transfer</option>
+                                                </select>
+                                            </div>
+
+                                            <div class="flex gap-2 pt-1">
+                                                <button type="button" @click="openPending = false"
+                                                        class="flex-1 border border-border-muted text-gray-700 py-2.5 rounded-xl font-bold text-xs hover:bg-gray-50">
+                                                    Batal
+                                                </button>
+                                                <button type="submit" :disabled="submitting"
+                                                        style="background-color: #059669;"
+                                                        class="flex-1 hover:opacity-90 disabled:opacity-60 text-white py-2.5 rounded-xl font-bold text-xs shadow-md">
+                                                    <span x-text="submitting ? 'Menyimpan...' : 'Konfirmasi Lunas'">Konfirmasi Lunas</span>
+                                                </button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </div>
+                            @endif
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            <!-- DAFTAR TAGIHAN TEMPO -->
             <div class="space-y-3">
+                @if(isset($pesananPending) && $pesananPending->isNotEmpty() && $piutang->isNotEmpty())
+                    <div class="pt-2">
+                        <h3 class="text-xs font-bold text-gray-800 uppercase tracking-wider flex items-center gap-1.5">
+                            <x-lucide-history class="w-4 h-4 text-gray-500" />
+                            <span>Tagihan Tempo ({{ $piutang->total() }})</span>
+                        </h3>
+                    </div>
+                @endif
+
                 @forelse($piutang as $pi)
                     @php
                         $terbayar = (int) ($pi->jumlah_terbayar ?? 0);
@@ -480,18 +675,21 @@
                         $isLunas = $pi->status_piutang == 'Lunas' || $sisaTagihan <= 0;
                         $isOverdue = !$isLunas && !empty($pi->tgl_jatuh_tempo) && \Carbon\Carbon::parse($pi->tgl_jatuh_tempo)->lt(\Carbon\Carbon::today());
                         $hasModalError = session('error_modal_id') == $pi->id_pesanan && $errors->any();
+                        $oldBayarRaw = $hasModalError ? old('nominal_bayar', '') : '';
+                        $oldBayarSafe = is_numeric($oldBayarRaw) ? (string) (int) $oldBayarRaw : '';
                     @endphp
 
                     <div x-data="{
-                        openBayar: {{ $hasModalError ? 'true' : 'false' }},
-                        sisaMaks: {{ $sisaTagihan }},
-                        bayarRaw: '{{ $hasModalError ? old('nominal_bayar', '') : '' }}',
+                        openBayar: @js($hasModalError),
+                        sisaMaks: @js($sisaTagihan),
+                        bayarRaw: @js($oldBayarSafe),
                         bayarFormatted: '',
+                        submitting: false,
                         formatRupiah(val) {
-                            let number = String(val).replace(/\D/g, '');
+                            let number = String(val).replace(/\D/g, '').slice(0, 12);
                             if (!number) return { raw: '', formatted: '' };
-                            if (parseInt(number) > this.sisaMaks) number = String(this.sisaMaks);
-                            return { raw: number, formatted: new Intl.NumberFormat('id-ID').format(number) };
+                            if (parseInt(number, 10) > this.sisaMaks) number = String(this.sisaMaks);
+                            return { raw: number, formatted: new Intl.NumberFormat('id-ID').format(Number(number)) };
                         },
                         isiLunas() {
                             let res = this.formatRupiah(this.sisaMaks);
@@ -523,7 +721,7 @@
                             @if(!empty($pi->tgl_jatuh_tempo))
                                 <span class="text-[11px] {{ $isOverdue ? 'text-rose-600 font-semibold' : 'text-gray-500' }} flex items-center gap-1">
                                     <x-lucide-calendar class="w-3.5 h-3.5" />
-                                    <span>Jatuh Tempo: {{ date('d M Y', strtotime($pi->tgl_jatuh_tempo)) }}</span>
+                                    <span>Jatuh Tempo: {{ \Carbon\Carbon::parse($pi->tgl_jatuh_tempo)->locale('id')->translatedFormat('d M Y') }}</span>
                                 </span>
                             @endif
                         </div>
@@ -575,7 +773,7 @@
                                         </button>
                                     </div>
 
-                                    <form action="{{ route('piutang.bayar', $pi->id_pesanan) }}" method="POST" class="p-4 space-y-3">
+                                    <form action="{{ route('piutang.bayar', $pi->id_pesanan) }}" method="POST" @submit="submitting = true" class="p-4 space-y-3">
                                         @csrf
 
                                         @if($hasModalError)
@@ -606,16 +804,20 @@
                                                     Lunasi Sisa (Rp {{ number_format($sisaTagihan, 0, ',', '.') }})
                                                 </button>
                                             </div>
-                                            <input type="text" x-model="bayarFormatted"
+                                            <input type="text"
+                                                   inputmode="numeric"
+                                                   maxlength="15"
+                                                   x-model="bayarFormatted"
                                                    @input="let res = formatRupiah($event.target.value); bayarRaw = res.raw; bayarFormatted = res.formatted;"
                                                    placeholder="Minimal Rp 1.000..." required
                                                    class="w-full text-xs bg-gray-50 border border-border-muted p-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#842529]">
                                             <input type="hidden" name="nominal_bayar" :value="bayarRaw">
                                         </div>
 
-                                        <button type="submit" class="w-full bg-[#842529] hover:bg-red-900 text-white py-2.5 rounded-xl font-bold text-xs shadow-md flex items-center justify-center gap-2">
+                                        <button type="submit" :disabled="submitting"
+                                                class="w-full bg-[#842529] hover:bg-red-900 disabled:opacity-60 text-white py-2.5 rounded-xl font-bold text-xs shadow-md flex items-center justify-center gap-2">
                                             <x-lucide-check-circle-2 class="w-4 h-4" />
-                                            <span>Simpan Pembayaran</span>
+                                            <span x-text="submitting ? 'Menyimpan...' : 'Simpan Pembayaran'">Simpan Pembayaran</span>
                                         </button>
                                     </form>
                                 </div>
@@ -623,30 +825,60 @@
                         @endif
                     </div>
                 @empty
-                    <div class="text-center bg-white rounded-2xl border border-border-muted py-12 shadow-sm">
-                        <x-lucide-receipt class="w-10 h-10 text-gray-300 mx-auto mb-2" />
-                        <p class="text-gray-400 text-xs">Tidak ada data tagihan yang sesuai dengan filter.</p>
-                    </div>
+                    @if(!isset($pesananPending) || $pesananPending->isEmpty())
+                        <div class="text-center bg-white rounded-2xl border border-border-muted py-12 shadow-sm">
+                            <x-lucide-receipt class="w-10 h-10 text-gray-300 mx-auto mb-2" />
+                            <p class="text-gray-400 text-xs">Tidak ada data tagihan yang sesuai dengan filter.</p>
+                        </div>
+                    @else
+                        <div class="text-center bg-white rounded-2xl border border-border-muted py-8 shadow-sm">
+                            <x-lucide-receipt class="w-8 h-8 text-gray-300 mx-auto mb-2" />
+                            <p class="text-gray-400 text-xs">Belum ada tagihan tempo yang sesuai dengan filter.</p>
+                        </div>
+                    @endif
                 @endforelse
+
+                <div class="pt-2">
+                    {{ $piutang->links() }}
+                </div>
             </div>
         </div>
 
 
     <!-- ================= ISI TAB 4: PENGELUARAN OPERASIONAL ================= -->
     @else
+        @php
+            $isEditOld = $errors->any() && old('id_pengeluaran');
+            $isAddOld = $errors->any() && !old('id_pengeluaran');
+            $oldNominalAdd = ($isAddOld && is_numeric(old('nominal'))) ? max(0, (int) old('nominal')) : null;
+            $oldNominalEdit = ($isEditOld && is_numeric(old('nominal'))) ? max(0, (int) old('nominal')) : null;
+            $oldEditData = $isEditOld ? [
+                'id_pengeluaran' => (string) old('id_pengeluaran', ''),
+                'tgl_pengeluaran' => substr((string) old('tgl_pengeluaran', ''), 0, 10),
+                'kategori_pengeluaran' => (string) old('kategori_pengeluaran', 'Listrik'),
+                'nominal' => $oldNominalEdit ?? '',
+                'keterangan' => (string) old('keterangan', ''),
+            ] : [
+                'id_pengeluaran' => '',
+                'tgl_pengeluaran' => '',
+                'kategori_pengeluaran' => 'Listrik',
+                'nominal' => '',
+                'keterangan' => '',
+            ];
+        @endphp
         <div x-data="{ 
-            showAdd: {{ $errors->any() && !old('id_pengeluaran') ? 'true' : 'false' }},
-            showEdit: {{ $errors->any() && old('id_pengeluaran') ? 'true' : 'false' }}, 
-            editData: { id_pengeluaran: '', tgl_pengeluaran: '', kategori_pengeluaran: '', nominal: '', keterangan: '' },
-            nominalAddRaw: '{{ old('nominal') }}',
-            nominalAddFormatted: '{{ old('nominal') ? number_format(old('nominal'), 0, ',', '.') : '' }}',
-            nominalEditRaw: '',
-            nominalEditFormatted: '',
+            showAdd: @js($isAddOld),
+            showEdit: @js($isEditOld), 
+            editData: {{ Js::from($oldEditData) }},
+            nominalAddRaw: @js($oldNominalAdd !== null ? (string) $oldNominalAdd : ''),
+            nominalAddFormatted: @js($oldNominalAdd !== null ? number_format($oldNominalAdd, 0, ',', '.') : ''),
+            nominalEditRaw: @js($oldNominalEdit !== null ? (string) $oldNominalEdit : ''),
+            nominalEditFormatted: @js($oldNominalEdit !== null ? number_format($oldNominalEdit, 0, ',', '.') : ''),
 
             formatRupiah(val) {
-                let number = String(val).replace(/\D/g, '');
+                let number = String(val).replace(/\D/g, '').slice(0, 10);
                 if (!number) return { raw: '', formatted: '' };
-                let formatted = new Intl.NumberFormat('id-ID').format(number);
+                let formatted = new Intl.NumberFormat('id-ID').format(Number(number));
                 return { raw: number, formatted: formatted };
             },
 
@@ -663,9 +895,13 @@
             },
             
             openEdit(pen) {
-                this.editData = pen;
-                this.nominalEditRaw = pen.nominal;
-                this.nominalEditFormatted = this.formatRupiah(pen.nominal).formatted;
+                this.editData = {
+                    ...pen,
+                    tgl_pengeluaran: String(pen.tgl_pengeluaran || '').slice(0, 10),
+                };
+                let res = this.formatRupiah(pen.nominal);
+                this.nominalEditRaw = res.raw;
+                this.nominalEditFormatted = res.formatted;
                 this.showEdit = true;
             }
         }" class="space-y-4">
@@ -676,7 +912,7 @@
                     <input type="hidden" name="tab" value="pengeluaran">
                     
                     <div class="w-full sm:max-w-[150px]">
-                        <input type="date" name="filter_tanggal" value="{{ request('filter_tanggal') }}" 
+                        <input type="date" name="filter_tanggal" min="2015-01-01" max="2100-12-31" value="{{ request('filter_tanggal') }}" 
                                class="w-full bg-white border border-border-muted rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529]">
                     </div>
 
@@ -688,6 +924,7 @@
                             <option value="Plastik" {{ request('filter_kategori') == 'Plastik' ? 'selected' : '' }}>Plastik</option>
                             <option value="Bensin" {{ request('filter_kategori') == 'Bensin' ? 'selected' : '' }}>Bensin</option>
                             <option value="Gaji" {{ request('filter_kategori') == 'Gaji' ? 'selected' : '' }}>Gaji</option>
+                            <option value="Lain-lain" {{ request('filter_kategori') == 'Lain-lain' ? 'selected' : '' }}>Lain-lain</option>
                         </select>
                     </div>
 
@@ -728,12 +965,12 @@
                             </div>
                             <div class="text-right text-xs text-gray-400 font-semibold flex items-center gap-1">
                                 <x-lucide-calendar class="w-3.5 h-3.5 text-gray-400" />
-                                <span>{{ date('d M Y', strtotime($pen->tgl_pengeluaran)) }}</span>
+                                <span>{{ \Carbon\Carbon::parse($pen->tgl_pengeluaran)->locale('id')->translatedFormat('d M Y') }}</span>
                             </div>
                         </div>
                         
                         <div class="flex justify-end gap-2 border-t border-border-muted pt-3 mt-1">
-                            <button @click="openEdit({{ json_encode($pen) }})" 
+                            <button @click="openEdit(@js($pen))" 
                                     class="inline-flex items-center gap-1 text-amber-700 font-semibold px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition-colors text-xs">
                                 <x-lucide-square-pen class="w-3.5 h-3.5" />
                                 <span>Edit</span>
@@ -741,7 +978,7 @@
                             
                             <button type="button" 
                                     @click="$dispatch('confirm-action', { 
-                                        action: '{{ url('/pengeluaran/' . $pen->id_pengeluaran) }}', 
+                                        action: @js(url('/pengeluaran/' . $pen->id_pengeluaran)), 
                                         title: 'Hapus Pengeluaran', 
                                         message: 'Apakah Anda yakin ingin menghapus catatan pengeluaran ini?', 
                                         method: 'DELETE',
@@ -760,6 +997,10 @@
                         <p class="text-gray-400 text-xs">Belum ada catatan pengeluaran operasional.</p>
                     </div>
                 @endforelse
+
+                <div class="pt-2">
+                    {{ $pengeluaran->links() }}
+                </div>
             </div>
 
             <!-- MODAL TAMBAH PENGELUARAN -->
@@ -773,8 +1014,9 @@
                         <span>Tambah Pengeluaran Operasional</span>
                     </h3>
                     
-                    <form action="{{ route('pengeluaran.store') }}" method="POST" class="space-y-3">
-                        @if ($errors->any() && !old('id_pengeluaran'))
+                    <form x-data="{ submitting: false }" @submit="submitting = true"
+                          action="{{ route('pengeluaran.store') }}" method="POST" class="space-y-3">
+                        @if ($isAddOld)
                             <div class="bg-red-50 border border-red-200 text-red-600 px-3 py-2 rounded-xl text-xs mb-3 space-y-1">
                                 <div class="font-bold flex items-center gap-1.5">
                                     <x-lucide-alert-circle class="w-4 h-4 text-red-600 flex-shrink-0" />
@@ -792,7 +1034,7 @@
                         
                         <div>
                             <label class="block text-xs text-gray-700 font-semibold mb-1">Tanggal</label>
-                            <input type="date" name="tgl_pengeluaran" value="{{ old('tgl_pengeluaran', date('Y-m-d')) }}" 
+                            <input type="date" name="tgl_pengeluaran" min="2015-01-01" max="2100-12-31" value="{{ old('tgl_pengeluaran', date('Y-m-d')) }}" 
                                    class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>
                         </div>
                         <div>
@@ -804,22 +1046,25 @@
                                 <option value="Plastik" {{ old('kategori_pengeluaran') == 'Plastik' ? 'selected' : '' }}>Plastik</option>
                                 <option value="Bensin" {{ old('kategori_pengeluaran') == 'Bensin' ? 'selected' : '' }}>Bensin</option>
                                 <option value="Gaji" {{ old('kategori_pengeluaran') == 'Gaji' ? 'selected' : '' }}>Gaji</option>
+                                <option value="Lain-lain" {{ old('kategori_pengeluaran') == 'Lain-lain' ? 'selected' : '' }}>Lain-lain</option>
                             </select>
                         </div>
                         <div>
                             <label class="block text-xs text-gray-700 font-semibold mb-1">Nominal (Rp)</label>
-                            <input type="text" x-model="nominalAddFormatted" @input="onNominalAddInput($event)" placeholder="Contoh: 50.000" 
+                            <input type="text" inputmode="numeric" maxlength="15" x-model="nominalAddFormatted" @input="onNominalAddInput($event)" placeholder="Contoh: 50.000" 
                                    class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>
                             <input type="hidden" name="nominal" :value="nominalAddRaw">
                         </div>
                         <div>
-                            <label class="block text-xs text-gray-700 font-semibold mb-1">Keterangan</label>
-                            <textarea name="keterangan" rows="2" minlength="1" placeholder="Catatan pengeluaran..." 
-                                      class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>{{ old('keterangan') }}</textarea>
+                            <label class="block text-xs text-gray-700 font-semibold mb-1">Keterangan (maks. 255 karakter)</label>
+                            <textarea name="keterangan" rows="2" minlength="1" maxlength="255" placeholder="Catatan pengeluaran..." 
+                                      class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>{{ $isAddOld ? old('keterangan') : '' }}</textarea>
                         </div>
                         <div class="pt-3 flex gap-2">
                             <button type="button" @click="showAdd = false" class="flex-1 border border-border-muted text-gray-700 py-2.5 rounded-xl font-bold text-xs hover:bg-gray-50">Batal</button>
-                            <button type="submit" class="flex-1 bg-[#842529] hover:bg-red-900 text-white py-2.5 rounded-xl font-bold text-xs shadow">Simpan</button>
+                            <button type="submit" :disabled="submitting" class="flex-1 bg-[#842529] hover:bg-red-900 disabled:opacity-60 text-white py-2.5 rounded-xl font-bold text-xs shadow">
+                                <span x-text="submitting ? 'Menyimpan...' : 'Simpan'">Simpan</span>
+                            </button>
                         </div>
                     </form>
                 </div>
@@ -836,7 +1081,21 @@
                         <span>Edit Pengeluaran</span>
                     </h3>
                     
-                    <form :action="'{{ url('/pengeluaran') }}/' + editData.id_pengeluaran" method="POST" class="space-y-3">
+                    <form x-data="{ submitting: false }" @submit="submitting = true"
+                          :action="'{{ url('/pengeluaran') }}/' + editData.id_pengeluaran" method="POST" class="space-y-3">
+                        @if ($isEditOld)
+                            <div class="bg-red-50 border border-red-200 text-red-600 px-3 py-2 rounded-xl text-xs mb-3 space-y-1">
+                                <div class="font-bold flex items-center gap-1.5">
+                                    <x-lucide-alert-circle class="w-4 h-4 text-red-600 flex-shrink-0" />
+                                    <span>Gagal Memperbarui:</span>
+                                </div>
+                                <ul class="list-disc pl-5 space-y-0.5">
+                                    @foreach ($errors->all() as $error)
+                                        <li>{{ $error }}</li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endif
                         @csrf
                         @method('PUT')
                         <input type="hidden" name="tab" value="pengeluaran">
@@ -844,7 +1103,7 @@
                         
                         <div>
                             <label class="block text-xs text-gray-700 font-semibold mb-1">Tanggal</label>
-                            <input type="date" name="tgl_pengeluaran" x-model="editData.tgl_pengeluaran" 
+                            <input type="date" name="tgl_pengeluaran" min="2015-01-01" max="2100-12-31" x-model="editData.tgl_pengeluaran" 
                                    class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>
                         </div>
                         <div>
@@ -856,22 +1115,25 @@
                                 <option value="Plastik">Plastik</option>
                                 <option value="Bensin">Bensin</option>
                                 <option value="Gaji">Gaji</option>
+                                <option value="Lain-lain">Lain-lain</option>
                             </select>
                         </div>
                         <div>
                             <label class="block text-xs text-gray-700 font-semibold mb-1">Nominal (Rp)</label>
-                            <input type="text" x-model="nominalEditFormatted" @input="onNominalEditInput($event)" placeholder="Contoh: 50.000" 
+                            <input type="text" inputmode="numeric" maxlength="15" x-model="nominalEditFormatted" @input="onNominalEditInput($event)" placeholder="Contoh: 50.000" 
                                    class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required>
                             <input type="hidden" name="nominal" :value="nominalEditRaw">
                         </div>
                         <div>
-                            <label class="block text-xs text-gray-700 font-semibold mb-1">Keterangan</label>
-                            <textarea name="keterangan" x-model="editData.keterangan" rows="2" minlength="1" 
+                            <label class="block text-xs text-gray-700 font-semibold mb-1">Keterangan (maks. 255 karakter)</label>
+                            <textarea name="keterangan" x-model="editData.keterangan" rows="2" minlength="1" maxlength="255"
                                       class="w-full bg-gray-50 border border-border-muted rounded-xl p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#842529] focus:bg-white" required></textarea>
                         </div>
                         <div class="pt-3 flex gap-2">
                             <button type="button" @click="showEdit = false" class="flex-1 border border-border-muted text-gray-700 py-2.5 rounded-xl font-bold text-xs hover:bg-gray-50">Batal</button>
-                            <button type="submit" class="flex-1 bg-[#842529] hover:bg-red-900 text-white py-2.5 rounded-xl font-bold text-xs shadow">Update</button>
+                            <button type="submit" :disabled="submitting" class="flex-1 bg-[#842529] hover:bg-red-900 disabled:opacity-60 text-white py-2.5 rounded-xl font-bold text-xs shadow">
+                                <span x-text="submitting ? 'Memperbarui...' : 'Update'">Update</span>
+                            </button>
                         </div>
                     </form>
                 </div>

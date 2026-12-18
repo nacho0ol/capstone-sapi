@@ -2,174 +2,276 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use App\Models\Pelanggan;
+use App\Models\PengaturanSistem;
+use App\Models\PengeluaranHarian;
 use App\Models\Pesanan;
 use App\Models\Piutang;
-use App\Models\PengeluaranHarian;
-use App\Models\PengaturanSistem;
 use App\Models\Produk;
-use App\Models\Pelanggan;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class KeuanganController extends Controller
 {
+    private const ALLOWED_TABS = ['labarugi', 'riwayat', 'piutang', 'pengeluaran'];
+    private const CANCELLED_STATUSES = ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'];
+    private const ALLOWED_KATEGORI_PENGELUARAN = ['Listrik', 'Makan', 'Plastik', 'Bensin', 'Gaji', 'Lain-lain'];
+
     public function index(Request $request)
     {
-        $tab = $request->get('tab', 'labarugi');
-
-        // ==========================================
-        // 1. DATA LABA RUGI (3 KOMPONEN)
-        // ==========================================
-        $filterWaktuLaba = $request->get('filter_laba_waktu', '');
-        $filterTanggalLaba = $request->get('filter_laba_tanggal', '');
-
-        // A. Uang Masuk dari Pemesanan (Pesanan Lunas & Tidak Dibatalkan)
-        $pemasukanQuery = Pesanan::where('pesanans.is_deleted', 0)
-            ->where('pesanans.status_bayar', 'Lunas')
-            ->whereNotIn('pesanans.status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-            ->join('pesanan_details', 'pesanans.id_pesanan', '=', 'pesanan_details.id_pesanan')
-            ->where('pesanan_details.is_deleted', 0);
-
-        // B. Yang Harus Dibayarkan ke Jagal (Otomatis dari qty x harga_awal Pemesanan aktif)
-        $jagalQuery = Pesanan::where('pesanans.is_deleted', 0)
-            ->whereNotIn('pesanans.status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-            ->join('pesanan_details', 'pesanans.id_pesanan', '=', 'pesanan_details.id_pesanan')
-            ->join('produks', 'pesanan_details.id_produk', '=', 'produks.id_produk')
-            ->where('pesanan_details.is_deleted', 0);
-
-        // C. Pengeluaran Operasional
-        $pengeluaranQuery = PengeluaranHarian::where('is_deleted', 0);
-
-        // Terapkan Filter Tanggal Spesifik atau Rentang Waktu
-        if (!empty($filterTanggalLaba)) {
-            $pemasukanQuery->whereDate('pesanans.tgl_order', $filterTanggalLaba);
-            $jagalQuery->whereDate('pesanans.tgl_order', $filterTanggalLaba);
-            $pengeluaranQuery->whereDate('tgl_pengeluaran', $filterTanggalLaba);
-        } elseif (!empty($filterWaktuLaba)) {
-            if ($filterWaktuLaba == 'hari_ini') {
-                $pemasukanQuery->whereDate('pesanans.tgl_order', Carbon::today());
-                $jagalQuery->whereDate('pesanans.tgl_order', Carbon::today());
-                $pengeluaranQuery->whereDate('tgl_pengeluaran', Carbon::today());
-            } elseif ($filterWaktuLaba == 'minggu_ini') {
-                $range = [Carbon::now()->startOfWeek(), Carbon::now()->endOfWeek()];
-                $pemasukanQuery->whereBetween('pesanans.tgl_order', $range);
-                $jagalQuery->whereBetween('pesanans.tgl_order', $range);
-                $pengeluaranQuery->whereBetween('tgl_pengeluaran', $range);
-            } elseif ($filterWaktuLaba == 'bulan_ini') {
-                $pemasukanQuery->whereMonth('pesanans.tgl_order', Carbon::now()->month)
-                               ->whereYear('pesanans.tgl_order', Carbon::now()->year);
-                $jagalQuery->whereMonth('pesanans.tgl_order', Carbon::now()->month)
-                           ->whereYear('pesanans.tgl_order', Carbon::now()->year);
-                $pengeluaranQuery->whereMonth('tgl_pengeluaran', Carbon::now()->month)
-                                 ->whereYear('tgl_pengeluaran', Carbon::now()->year);
-            }
+        $tab = (string) $request->query('tab', 'labarugi');
+        if (!in_array($tab, self::ALLOWED_TABS, true)) {
+            $tab = 'labarugi';
         }
 
-        $totalPemasukan = $pemasukanQuery->sum(DB::raw('pesanan_details.subtotal'));
-        $totalBayarJagal = $jagalQuery->sum(DB::raw('pesanan_details.qty * produks.harga_awal'));
-        $totalPengeluaran = $pengeluaranQuery->sum('nominal');
+        // ==========================================
+        // 1. DATA LABA RUGI (SELARAS DENGAN DASHBOARD)
+        // ==========================================
+        $filterWaktuLaba = (string) $request->query('filter_laba_waktu', '');
+        if (!in_array($filterWaktuLaba, ['hari_ini', 'minggu_ini', 'bulan_ini'], true)) {
+            $filterWaktuLaba = '';
+        }
+        $filterTanggalLaba = $this->sanitizeDate($request->query('filter_laba_tanggal'));
+
+        $pemasukanLangsungQuery = DB::table('pesanan_details')
+            ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->where('pesanans.is_deleted', 0)
+            ->where('pesanan_details.is_deleted', 0)
+            ->where('pesanans.status_bayar', 'Lunas')
+            ->whereNotIn('pesanans.metode_bayar', ['Tempo', 'Pending'])
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES);
+
+        $pemasukanPiutangQuery = DB::table('piutangs')
+            ->join('pesanans', 'piutangs.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->where('piutangs.is_deleted', 0)
+            ->where('pesanans.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES);
+
+        $jagalQuery = DB::table('pesanan_details')
+            ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+            ->join('produks', 'pesanan_details.id_produk', '=', 'produks.id_produk')
+            ->where('pesanans.is_deleted', 0)
+            ->where('pesanan_details.is_deleted', 0)
+            ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+            ->where('pesanans.metode_bayar', '!=', 'Pending')
+            ->where(function ($q) {
+                $q->where('pesanans.status_bayar', '!=', 'Unpaid')
+                    ->orWhereExists(function ($sub) {
+                        $sub->select(DB::raw(1))
+                            ->from('piutangs')
+                            ->whereColumn('piutangs.id_pesanan', 'pesanans.id_pesanan')
+                            ->where('piutangs.is_deleted', 0)
+                            ->where('piutangs.jumlah_terbayar', '>', 0);
+                    });
+            });
+
+        $pengeluaranQuery = PengeluaranHarian::where('is_deleted', 0);
+
+        if ($filterTanggalLaba !== null) {
+            $pemasukanLangsungQuery->whereDate('pesanans.tgl_order', $filterTanggalLaba);
+            $pemasukanPiutangQuery->whereDate('pesanans.tgl_order', $filterTanggalLaba);
+            $jagalQuery->whereDate('pesanans.tgl_order', $filterTanggalLaba);
+            $pengeluaranQuery->whereDate('tgl_pengeluaran', $filterTanggalLaba);
+        } elseif ($filterWaktuLaba === 'hari_ini') {
+            $today = Carbon::today()->toDateString();
+            $pemasukanLangsungQuery->whereDate('pesanans.tgl_order', $today);
+            $pemasukanPiutangQuery->whereDate('pesanans.tgl_order', $today);
+            $jagalQuery->whereDate('pesanans.tgl_order', $today);
+            $pengeluaranQuery->whereDate('tgl_pengeluaran', $today);
+        } elseif ($filterWaktuLaba === 'minggu_ini') {
+            $range = [
+                Carbon::now()->startOfWeek()->toDateString(),
+                Carbon::now()->endOfWeek()->toDateString(),
+            ];
+            $pemasukanLangsungQuery->whereBetween('pesanans.tgl_order', $range);
+            $pemasukanPiutangQuery->whereBetween('pesanans.tgl_order', $range);
+            $jagalQuery->whereBetween('pesanans.tgl_order', $range);
+            $pengeluaranQuery->whereBetween('tgl_pengeluaran', $range);
+        } elseif ($filterWaktuLaba === 'bulan_ini') {
+            $month = Carbon::now()->month;
+            $year = Carbon::now()->year;
+            $pemasukanLangsungQuery->whereMonth('pesanans.tgl_order', $month)
+                ->whereYear('pesanans.tgl_order', $year);
+            $pemasukanPiutangQuery->whereMonth('pesanans.tgl_order', $month)
+                ->whereYear('pesanans.tgl_order', $year);
+            $jagalQuery->whereMonth('pesanans.tgl_order', $month)
+                ->whereYear('pesanans.tgl_order', $year);
+            $pengeluaranQuery->whereMonth('tgl_pengeluaran', $month)
+                ->whereYear('tgl_pengeluaran', $year);
+        }
+
+        $pemasukanLangsung = (int) $pemasukanLangsungQuery->sum('pesanan_details.subtotal');
+        $pemasukanPiutang = (int) $pemasukanPiutangQuery->sum('piutangs.jumlah_terbayar');
+        $totalPemasukan = $pemasukanLangsung + $pemasukanPiutang;
+        $totalBayarJagal = (int) round((float) $jagalQuery->sum(DB::raw('pesanan_details.qty * produks.harga_awal')));
+        $totalPengeluaran = (int) $pengeluaranQuery->sum('nominal');
         $labaRugi = $totalPemasukan - $totalBayarJagal - $totalPengeluaran;
 
         // ==========================================
-        // 2. QUERY DAFTAR PESANAN + FILTER
+        // 2. QUERY DAFTAR PESANAN + FILTER + PAGINATION
         // ==========================================
-        $pesananQuery = Pesanan::with(['pelanggan', 'detail.produk', 'piutang'])->where('is_deleted', 0);
+        $pesananQuery = Pesanan::with([
+                'pelanggan',
+                'detail' => fn ($q) => $q->where('is_deleted', 0)->with('produk'),
+                'piutang' => fn ($q) => $q->where('is_deleted', 0),
+            ])
+            ->where('is_deleted', 0);
 
         if ($request->filled('search_pesanan')) {
-            $search = $request->search_pesanan;
-            $pesananQuery->where(function ($q) use ($search) {
-                $q->where('id_pesanan', 'LIKE', '%' . $search . '%')
-                  ->orWhere('status_pemesanan', 'LIKE', '%' . $search . '%')
-                  ->orWhere('status_bayar', 'LIKE', '%' . $search . '%')
-                  ->orWhere('catatan', 'LIKE', '%' . $search . '%')
-                  ->orWhereHas('pelanggan', function ($sub) use ($search) {
-                      $sub->where('nama_pelanggan', 'LIKE', '%' . $search . '%');
-                  });
-            });
+            $search = trim(mb_substr((string) $request->search_pesanan, 0, 100));
+            if ($search !== '') {
+                $like = '%' . $this->escapeLike($search) . '%';
+                $pesananQuery->where(function ($q) use ($like) {
+                    $q->where('id_pesanan', 'LIKE', $like)
+                        ->orWhere('status_pemesanan', 'LIKE', $like)
+                        ->orWhere('status_bayar', 'LIKE', $like)
+                        ->orWhere('catatan', 'LIKE', $like)
+                        ->orWhereHas('pelanggan', function ($sub) use ($like) {
+                            $sub->where('nama_pelanggan', 'LIKE', $like);
+                        });
+                });
+            }
         }
 
         if ($request->filled('filter_waktu')) {
-            $waktu = $request->filter_waktu;
-            if ($waktu == 'hari_ini') {
-                $pesananQuery->whereDate('tgl_order', Carbon::today());
-            } elseif ($waktu == 'minggu_ini') {
-                $pesananQuery->whereBetween('tgl_order', [Carbon::now()->startOfWeek(), Carbon::now()->endOfWeek()]);
-            } elseif ($waktu == 'bulan_ini') {
+            $waktu = (string) $request->filter_waktu;
+            if ($waktu === 'hari_ini') {
+                $pesananQuery->whereDate('tgl_order', Carbon::today()->toDateString());
+            } elseif ($waktu === 'minggu_ini') {
+                $pesananQuery->whereBetween('tgl_order', [
+                    Carbon::now()->startOfWeek()->toDateString(),
+                    Carbon::now()->endOfWeek()->toDateString(),
+                ]);
+            } elseif ($waktu === 'bulan_ini') {
                 $pesananQuery->whereMonth('tgl_order', Carbon::now()->month)
-                             ->whereYear('tgl_order', Carbon::now()->year);
+                    ->whereYear('tgl_order', Carbon::now()->year);
             }
         }
 
-        if ($request->filled('filter_pelanggan')) {
-            $pesananQuery->where('id_pelanggan', $request->filter_pelanggan);
+        if ($request->filled('filter_pelanggan') && (int) $request->filter_pelanggan > 0) {
+            $pesananQuery->where('id_pelanggan', (int) $request->filter_pelanggan);
         }
 
         if ($request->filled('filter_status_bayar')) {
-            $pesananQuery->where('status_bayar', $request->filter_status_bayar);
+            $statusBayar = (string) $request->filter_status_bayar;
+            if (in_array($statusBayar, ['DP', 'Sebagian'], true)) {
+                $pesananQuery->whereIn('status_bayar', ['DP', 'Sebagian']);
+            } elseif (in_array($statusBayar, ['Lunas', 'Unpaid'], true)) {
+                $pesananQuery->where('status_bayar', $statusBayar);
+            }
         }
 
         if ($request->filled('filter_status_pesanan')) {
-            $pesananQuery->where('status_pemesanan', $request->filter_status_pesanan);
+            $statusPesanan = (string) $request->filter_status_pesanan;
+            if (in_array($statusPesanan, ['Dibatalkan', 'Ditolak'], true)) {
+                $pesananQuery->whereIn('status_pemesanan', self::CANCELLED_STATUSES);
+            } elseif (in_array($statusPesanan, ['Diterima', 'Diproses', 'Selesai'], true)) {
+                $pesananQuery->where('status_pemesanan', $statusPesanan);
+            }
         }
 
-        $pesanan = $pesananQuery->orderBy('tgl_order', 'desc')->orderBy('id_pesanan', 'desc')->get();
+        $pesanan = $pesananQuery
+            ->orderBy('tgl_order', 'desc')
+            ->orderBy('id_pesanan', 'desc')
+            ->paginate(10, ['*'], 'pesanan_page')
+            ->withQueryString();
 
         // ==========================================
-        // 3. QUERY TAGIHAN (TABEL PIUTANG) + FILTER
+        // 3. QUERY TAGIHAN (TABEL PIUTANG) + PENDING + FILTER
         // ==========================================
-        $piutangQuery = Piutang::with(['pesanan.pelanggan'])->where('is_deleted', 0);
+        $filterPiutangPelanggan = (int) $request->query('filter_piutang_pelanggan', 0);
+        $statusPiutang = (string) $request->query('filter_status_piutang', '');
+        $kategoriTempo = (string) $request->query('filter_jatuh_tempo', '');
 
-        if ($request->filled('filter_piutang_pelanggan')) {
-            $idPelanggan = $request->filter_piutang_pelanggan;
-            $piutangQuery->whereHas('pesanan', function ($q) use ($idPelanggan) {
-                $q->where('id_pelanggan', $idPelanggan);
+        $piutangQuery = Piutang::with(['pesanan.pelanggan'])
+            ->where('is_deleted', 0)
+            ->whereHas('pesanan', function ($q) use ($filterPiutangPelanggan) {
+                $q->where('is_deleted', 0)
+                    ->whereNotIn('status_pemesanan', self::CANCELLED_STATUSES);
+
+                if ($filterPiutangPelanggan > 0) {
+                    $q->where('id_pelanggan', $filterPiutangPelanggan);
+                }
             });
+
+        if ($statusPiutang === 'Belum Lunas') {
+            $piutangQuery->where('status_piutang', '!=', 'Lunas');
+        } elseif (in_array($statusPiutang, ['Sebagian', 'Lunas'], true)) {
+            $piutangQuery->where('status_piutang', $statusPiutang);
         }
 
-        if ($request->filled('filter_status_piutang')) {
-            if ($request->filter_status_piutang === 'Belum Lunas') {
-                $piutangQuery->where('status_piutang', '!=', 'Lunas');
-            } else {
-                $piutangQuery->where('status_piutang', $request->filter_status_piutang);
-            }
-        }
+        if (in_array($kategoriTempo, ['hari_ini', 'overdue', 'aman'], true)) {
+            $today = Carbon::today()->toDateString();
 
-        if ($request->filled('filter_jatuh_tempo')) {
-            $kategoriTempo = $request->filter_jatuh_tempo;
-            $today = Carbon::today();
-
-            if ($kategoriTempo == 'hari_ini') {
+            if ($kategoriTempo === 'hari_ini') {
                 $piutangQuery->whereDate('tgl_jatuh_tempo', $today);
-            } elseif ($kategoriTempo == 'overdue') {
+            } elseif ($kategoriTempo === 'overdue') {
                 $piutangQuery->whereDate('tgl_jatuh_tempo', '<', $today)
-                             ->where('status_piutang', '!=', 'Lunas');
-            } elseif ($kategoriTempo == 'aman') {
+                    ->where('status_piutang', '!=', 'Lunas');
+            } elseif ($kategoriTempo === 'aman') {
                 $piutangQuery->whereDate('tgl_jatuh_tempo', '>', $today)
-                             ->where('status_piutang', '!=', 'Lunas');
+                    ->where('status_piutang', '!=', 'Lunas');
             }
         }
 
-        $piutang = $piutangQuery->orderBy('tgl_jatuh_tempo', 'asc')->get();
+        $piutang = $piutangQuery
+            ->orderBy('tgl_jatuh_tempo', 'asc')
+            ->orderBy('id_pesanan', 'desc')
+            ->paginate(10, ['*'], 'piutang_page')
+            ->withQueryString();
+
+        $hidePending = in_array($statusPiutang, ['Sebagian', 'Lunas'], true)
+            || in_array($kategoriTempo, ['hari_ini', 'overdue', 'aman'], true);
+
+        $pesananPending = $hidePending
+            ? collect()
+            : Pesanan::with([
+                    'pelanggan:id_pelanggan,nama_pelanggan,no_telp',
+                    'detail' => fn ($q) => $q->where('is_deleted', 0)->select('id_pesanan', 'qty', 'subtotal', 'id_produk'),
+                ])
+                ->where('is_deleted', 0)
+                ->where('metode_bayar', 'Pending')
+                ->where('status_bayar', 'Unpaid')
+                ->whereNotIn('status_pemesanan', self::CANCELLED_STATUSES)
+                ->whereDoesntHave('piutang', fn ($q) => $q->where('is_deleted', 0))
+                ->when($filterPiutangPelanggan > 0, fn ($q) => $q->where('id_pelanggan', $filterPiutangPelanggan))
+                ->orderBy('tgl_order', 'asc')
+                ->orderBy('id_pesanan', 'asc')
+                ->get();
 
         // ==========================================
-        // 4. QUERY PENGELUARAN OPERASIONAL + FILTER
+        // 4. QUERY PENGELUARAN OPERASIONAL + FILTER + PAGINATION
         // ==========================================
         $pengeluaranFilterQuery = PengeluaranHarian::where('is_deleted', 0);
 
-        if ($request->filled('filter_tanggal')) {
-            $pengeluaranFilterQuery->whereDate('tgl_pengeluaran', $request->filter_tanggal);
+        $filterTanggalPengeluaran = $this->sanitizeDate($request->query('filter_tanggal'));
+        if ($filterTanggalPengeluaran !== null) {
+            $pengeluaranFilterQuery->whereDate('tgl_pengeluaran', $filterTanggalPengeluaran);
         }
 
         if ($request->filled('filter_kategori')) {
-            $pengeluaranFilterQuery->where('kategori_pengeluaran', $request->filter_kategori);
+            $kategori = (string) $request->filter_kategori;
+            if (in_array($kategori, self::ALLOWED_KATEGORI_PENGELUARAN, true)) {
+                $pengeluaranFilterQuery->where('kategori_pengeluaran', $kategori);
+            }
         }
 
-        $pengeluaran = $pengeluaranFilterQuery->orderBy('tgl_pengeluaran', 'desc')->get();
+        $pengeluaran = $pengeluaranFilterQuery
+            ->orderBy('tgl_pengeluaran', 'desc')
+            ->orderBy('id_pengeluaran', 'desc')
+            ->paginate(10, ['*'], 'pengeluaran_page')
+            ->withQueryString();
+
         $pengaturan = PengaturanSistem::first();
 
-        $produks = Produk::where('is_deleted', 0)->get();
-        $pelanggans = Pelanggan::where('is_deleted', 0)->get();
+        $produks = Produk::where('is_deleted', 0)
+            ->orderBy('nama_produk', 'asc')
+            ->get(['id_produk', 'nama_produk', 'kategori', 'harga_awal', 'harga_jual']);
+
+        $pelanggans = Pelanggan::where('is_deleted', 0)
+            ->orderBy('nama_pelanggan', 'asc')
+            ->get(['id_pelanggan', 'nama_pelanggan', 'no_telp', 'batas_toleransi_khusus']);
 
         return view('keuangan.index', compact(
             'tab',
@@ -179,6 +281,7 @@ class KeuanganController extends Controller
             'labaRugi',
             'pesanan',
             'piutang',
+            'pesananPending',
             'pengeluaran',
             'pengaturan',
             'produks',
@@ -242,29 +345,26 @@ class KeuanganController extends Controller
         return redirect()->back()->with('error', "❌ {$hasil['message']}");
     }
 
-    public function storePengeluaran(Request $request)
+    private function escapeLike(string $value): string
     {
-        $request->validate([
-            'tgl_pengeluaran'      => 'required|date',
-            'kategori_pengeluaran' => 'required|in:Listrik,Makan,Plastik,Bensin,Gaji',
-            'nominal'              => 'required|integer|min:1001|max:100000000',
-            'keterangan'           => 'required|string|min:1'
-        ], [
-            'tgl_pengeluaran.required'      => 'Tanggal pengeluaran wajib diisi.',
-            'kategori_pengeluaran.required' => 'Kategori pengeluaran wajib dipilih.',
-            'nominal.min'                   => 'Nominal minimal Rp 1.001.',
-            'keterangan.required'           => 'Keterangan wajib diisi.'
-        ]);
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
 
-        PengeluaranHarian::create([
-            'tgl_pengeluaran'      => $request->tgl_pengeluaran,
-            'kategori_pengeluaran' => $request->kategori_pengeluaran,
-            'id_user'              => auth()->id(),
-            'nominal'              => $request->nominal,
-            'keterangan'           => $request->keterangan,
-            'is_deleted'           => 0,
-        ]);
+    private function sanitizeDate($value): ?string
+    {
+        if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
+            return null;
+        }
 
-        return redirect()->route('keuangan.index', ['tab' => 'pengeluaran'])->with('success', 'Catatan pengeluaran berhasil disimpan!');
+        if ($value < '2015-01-01' || $value > '2100-12-31') {
+            return null;
+        }
+
+        try {
+            $parsed = Carbon::createFromFormat('!Y-m-d', $value);
+            return $parsed && $parsed->format('Y-m-d') === $value ? $value : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

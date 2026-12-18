@@ -2,35 +2,42 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
-use Illuminate\Support\Facades\Storage;
-use App\Models\Produk;
 use App\Models\Jagal;
-use App\Models\Pesanan;
+use App\Models\Produk;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 
 class ProdukController extends Controller
 {
+    private const CANCELLED_STATUSES = ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'];
+
     public function index(Request $request)
     {
-        $tab = $request->get('tab', 'produk');
+        $tab = (string) $request->query('tab', 'produk');
+        if (!in_array($tab, ['produk', 'jagal'], true)) {
+            $tab = 'produk';
+        }
 
-        // Query Produk
-        $produkQuery = Produk::with('jagal')->where('is_deleted', 0);
+        // Query Produk + Pagination
+        $produkQuery = Produk::with('jagal:id_jagal,nama_jagal')->where('is_deleted', 0);
         if ($request->filled('search_produk')) {
-            $search = $request->search_produk;
+            $search = mb_substr((string) $request->query('search_produk'), 0, 100);
             $produkQuery->where(function ($q) use ($search) {
                 $q->where('nama_produk', 'LIKE', '%' . $search . '%')
-                  ->orWhere('kategori', 'LIKE', '%' . $search . '%')
-                  ->orWhereHas('jagal', function ($qj) use ($search) {
-                      $qj->where('nama_jagal', 'LIKE', '%' . $search . '%');
-                  });
+                    ->orWhere('kategori', 'LIKE', '%' . $search . '%')
+                    ->orWhereHas('jagal', function ($qj) use ($search) {
+                        $qj->where('nama_jagal', 'LIKE', '%' . $search . '%');
+                    });
             });
         }
-        $produk = $produkQuery->orderBy('nama_produk', 'asc')->get();
+        $produk = $produkQuery->orderBy('nama_produk', 'asc')
+            ->paginate(10, ['*'], 'produk_page')
+            ->withQueryString();
 
-        // Bangun Data Riwayat Pelanggan yang Pernah Membeli Tiap Produk
+        // Bangun Data Riwayat Pelanggan untuk produk di halaman aktif via SQL GROUP BY
         $pembeliPerProduk = [];
         foreach ($produk as $prod) {
             $pembeliPerProduk[$prod->id_produk] = [
@@ -47,76 +54,82 @@ class ProdukController extends Controller
         }
 
         if ($produk->isNotEmpty()) {
-            $produkIds = $produk->pluck('id_produk')->toArray();
+            $produkIds = $produk->getCollection()->pluck('id_produk')->all();
 
-            $pesananValid = Pesanan::with(['pelanggan', 'detail' => function ($q) use ($produkIds) {
-                    $q->whereIn('id_produk', $produkIds);
-                }])
-                ->where('is_deleted', 0)
-                ->whereNotIn('status_pemesanan', ['Ditolak', 'Dibatalkan', 'ditolak', 'dibatalkan'])
-                ->whereHas('detail', function ($q) use ($produkIds) {
-                    $q->whereIn('id_produk', $produkIds);
-                })
-                ->orderBy('tgl_order', 'desc')
+            $buyerRows = DB::table('pesanan_details')
+                ->join('pesanans', 'pesanan_details.id_pesanan', '=', 'pesanans.id_pesanan')
+                ->leftJoin('pelanggans', 'pesanans.id_pelanggan', '=', 'pelanggans.id_pelanggan')
+                ->whereIn('pesanan_details.id_produk', $produkIds)
+                ->where('pesanans.is_deleted', 0)
+                ->where('pesanan_details.is_deleted', 0)
+                ->whereNotIn('pesanans.status_pemesanan', self::CANCELLED_STATUSES)
+                ->select(
+                    'pesanan_details.id_produk',
+                    'pesanans.id_pelanggan',
+                    'pelanggans.nama_pelanggan',
+                    'pelanggans.is_deleted as pelanggan_deleted',
+                    DB::raw('COUNT(DISTINCT pesanans.id_pesanan) as jumlah_order'),
+                    DB::raw('SUM(pesanan_details.qty) as total_qty'),
+                    DB::raw('SUM(pesanan_details.subtotal) as total_belanja'),
+                    DB::raw('MAX(pesanans.tgl_order) as terakhir_beli')
+                )
+                ->groupBy(
+                    'pesanan_details.id_produk',
+                    'pesanans.id_pelanggan',
+                    'pelanggans.nama_pelanggan',
+                    'pelanggans.is_deleted'
+                )
                 ->get();
 
-            foreach ($pesananValid as $psn) {
-                $pelangganKey  = $psn->id_pelanggan ?? 'umum';
-                $namaPelanggan = $psn->pelanggan->nama_pelanggan ?? 'Pelanggan Umum';
-                $detailUrl     = $psn->id_pelanggan ? route('pelanggan.show', $psn->id_pelanggan) : null;
-                $tglOrder      = Carbon::parse($psn->tgl_order)->translatedFormat('d M Y');
-
-                foreach ($psn->detail as $det) {
-                    $pid = $det->id_produk;
-                    if (!isset($pembeliPerProduk[$pid])) {
-                        continue;
-                    }
-
-                    $qty = (float) $det->qty;
-                    $sub = (int) $det->subtotal;
-
-                    $pembeliPerProduk[$pid]['total_qty'] += $qty;
-                    $pembeliPerProduk[$pid]['total_omzet'] += $sub;
-
-                    if (!isset($pembeliPerProduk[$pid]['pembeli_list'][$pelangganKey])) {
-                        $pembeliPerProduk[$pid]['pembeli_list'][$pelangganKey] = [
-                            'id_pelanggan'   => $psn->id_pelanggan,
-                            'nama_pelanggan' => $namaPelanggan,
-                            'detail_url'     => $detailUrl,
-                            'jumlah_order'   => 0,
-                            'total_qty'      => 0,
-                            'total_belanja'  => 0,
-                            'terakhir_beli'  => $tglOrder,
-                        ];
-                    }
-
-                    $pembeliPerProduk[$pid]['pembeli_list'][$pelangganKey]['jumlah_order'] += 1;
-                    $pembeliPerProduk[$pid]['pembeli_list'][$pelangganKey]['total_qty'] += $qty;
-                    $pembeliPerProduk[$pid]['pembeli_list'][$pelangganKey]['total_belanja'] += $sub;
+            foreach ($buyerRows as $row) {
+                $pid = $row->id_produk;
+                if (!isset($pembeliPerProduk[$pid])) {
+                    continue;
                 }
+
+                $qty = (float) $row->total_qty;
+                $sub = (int) $row->total_belanja;
+
+                $pembeliPerProduk[$pid]['total_qty'] += $qty;
+                $pembeliPerProduk[$pid]['total_omzet'] += $sub;
+                $pembeliPerProduk[$pid]['pembeli_list'][] = [
+                    'id_pelanggan'   => $row->id_pelanggan,
+                    'nama_pelanggan' => $row->nama_pelanggan ?? 'Pelanggan Umum',
+                    'detail_url'     => ($row->id_pelanggan && (int) ($row->pelanggan_deleted ?? 0) === 0)
+                        ? route('pelanggan.show', $row->id_pelanggan)
+                        : null,
+                    'jumlah_order'   => (int) $row->jumlah_order,
+                    'total_qty'      => round($qty, 2),
+                    'total_belanja'  => $sub,
+                    'terakhir_beli'  => Carbon::parse($row->terakhir_beli)->translatedFormat('d M Y'),
+                ];
             }
 
             foreach ($pembeliPerProduk as $pid => $item) {
-                $list = array_values($item['pembeli_list']);
-                usort($list, fn($a, $b) => $b['total_qty'] <=> $a['total_qty']);
+                $list = $item['pembeli_list'];
+                usort($list, fn ($a, $b) => $b['total_qty'] <=> $a['total_qty']);
                 $pembeliPerProduk[$pid]['pembeli_list'] = $list;
                 $pembeliPerProduk[$pid]['total_qty'] = round($item['total_qty'], 2);
             }
         }
 
-        // Query Jagal
+        // Query Jagal + Pagination
         $jagalQuery = Jagal::where('is_deleted', 0);
         if ($request->filled('search_jagal')) {
-            $searchJagal = $request->search_jagal;
+            $searchJagal = mb_substr((string) $request->query('search_jagal'), 0, 100);
             $jagalQuery->where(function ($q) use ($searchJagal) {
                 $q->where('nama_jagal', 'LIKE', '%' . $searchJagal . '%')
-                  ->orWhere('keterangan', 'LIKE', '%' . $searchJagal . '%');
+                    ->orWhere('keterangan', 'LIKE', '%' . $searchJagal . '%');
             });
         }
-        $jagals = $jagalQuery->orderBy('nama_jagal', 'asc')->get();
+        $jagals = $jagalQuery->orderBy('nama_jagal', 'asc')
+            ->paginate(10, ['*'], 'jagal_page')
+            ->withQueryString();
 
-        // Daftar semua jagal aktif untuk dropdown form produk
-        $listJagal = Jagal::where('is_deleted', 0)->orderBy('nama_jagal', 'asc')->get();
+        // Daftar jagal aktif (kolom terbatas) untuk dropdown form produk
+        $listJagal = Jagal::where('is_deleted', 0)
+            ->orderBy('nama_jagal', 'asc')
+            ->get(['id_jagal', 'nama_jagal']);
 
         return view('produk.index', compact('produk', 'jagals', 'listJagal', 'tab', 'pembeliPerProduk'));
     }
@@ -127,62 +140,79 @@ class ProdukController extends Controller
 
     public function store(Request $request)
     {
-        $this->validasiProduk($request);
-        $jagal = Jagal::findOrFail($request->id_jagal);
+        $validated = $this->validasiProduk($request);
+        $jagal = Jagal::where('is_deleted', 0)->findOrFail($validated['id_jagal']);
 
         $fotoPath = null;
         if ($request->hasFile('foto')) {
             $fotoPath = $request->file('foto')->store('produk', 'public');
         }
 
-        Produk::create([
-            'nama_produk' => $request->nama_produk,
-            'foto'        => $fotoPath,
-            'kategori'    => $request->kategori,
-            'harga_awal'  => $request->harga_awal,
-            'harga_jual'  => $request->harga_jual,
-            'id_jagal'    => $jagal->id_jagal,
-            'nama_jagal'  => $jagal->nama_jagal,
-            'is_deleted'  => 0,
-        ]);
+        try {
+            Produk::create([
+                'nama_produk' => $validated['nama_produk'],
+                'foto'        => $fotoPath,
+                'kategori'    => $validated['kategori'],
+                'harga_awal'  => $validated['harga_awal'],
+                'harga_jual'  => $validated['harga_jual'],
+                'id_jagal'    => $jagal->id_jagal,
+                'nama_jagal'  => $jagal->nama_jagal,
+                'is_deleted'  => 0,
+            ]);
+        } catch (\Throwable $e) {
+            if ($fotoPath && Storage::disk('public')->exists($fotoPath)) {
+                Storage::disk('public')->delete($fotoPath);
+            }
+            throw $e;
+        }
 
         return redirect()->route('produk.index', ['tab' => 'produk'])->with('success', 'Produk baru berhasil disimpan!');
     }
 
     public function update(Request $request, $id)
     {
-        $this->validasiProduk($request);
-        $produk = Produk::where('id_produk', $id)->firstOrFail();
-        $jagal = Jagal::findOrFail($request->id_jagal);
+        $produk = Produk::where('id_produk', $id)->where('is_deleted', 0)->firstOrFail();
+        $validated = $this->validasiProduk($request, $produk->id_jagal);
+        $jagal = Jagal::where('is_deleted', 0)
+            ->orWhere('id_jagal', $produk->id_jagal)
+            ->findOrFail($validated['id_jagal']);
 
-        $fotoPath = $produk->foto;
+        $oldFotoPath = $produk->foto;
+        $newFotoPath = null;
         if ($request->hasFile('foto')) {
-            if ($produk->foto && Storage::disk('public')->exists($produk->foto)) {
-                Storage::disk('public')->delete($produk->foto);
-            }
-            $fotoPath = $request->file('foto')->store('produk', 'public');
+            $newFotoPath = $request->file('foto')->store('produk', 'public');
         }
 
-        $produk->update([
-            'nama_produk' => $request->nama_produk,
-            'foto'        => $fotoPath,
-            'kategori'    => $request->kategori,
-            'harga_awal'  => $request->harga_awal,
-            'harga_jual'  => $request->harga_jual,
-            'id_jagal'    => $jagal->id_jagal,
-            'nama_jagal'  => $jagal->nama_jagal,
-        ]);
+        try {
+            $produk->update([
+                'nama_produk' => $validated['nama_produk'],
+                'foto'        => $newFotoPath ?? $oldFotoPath,
+                'kategori'    => $validated['kategori'],
+                'harga_awal'  => $validated['harga_awal'],
+                'harga_jual'  => $validated['harga_jual'],
+                'id_jagal'    => $jagal->id_jagal,
+                'nama_jagal'  => $jagal->nama_jagal,
+            ]);
+        } catch (\Throwable $e) {
+            if ($newFotoPath && Storage::disk('public')->exists($newFotoPath)) {
+                Storage::disk('public')->delete($newFotoPath);
+            }
+            throw $e;
+        }
+
+        // Hapus file foto lama hanya setelah update DB berhasil
+        if ($newFotoPath && $oldFotoPath && Storage::disk('public')->exists($oldFotoPath)) {
+            Storage::disk('public')->delete($oldFotoPath);
+        }
 
         return redirect()->route('produk.index', ['tab' => 'produk'])->with('success', 'Data produk berhasil diperbarui!');
     }
 
     public function destroy($id)
     {
-        $produk = Produk::where('id_produk', $id)->firstOrFail();
-        if ($produk->foto && Storage::disk('public')->exists($produk->foto)) {
-            Storage::disk('public')->delete($produk->foto);
-        }
-        $produk->update(['is_deleted' => 1, 'foto' => null]);
+        $produk = Produk::where('id_produk', $id)->where('is_deleted', 0)->firstOrFail();
+        // Soft-delete: biarkan file foto tetap ada untuk menjaga riwayat/pemulihan
+        $produk->update(['is_deleted' => 1]);
 
         return redirect()->route('produk.index', ['tab' => 'produk'])->with('success', 'Produk berhasil dihapus.');
     }
@@ -197,7 +227,7 @@ class ProdukController extends Controller
             'nama_jagal' => preg_replace('/\s+/', ' ', trim((string) $request->nama_jagal)),
         ]);
 
-        $request->validate([
+        $validated = $request->validate([
             'nama_jagal' => [
                 'required',
                 'string',
@@ -206,17 +236,18 @@ class ProdukController extends Controller
                 'regex:/^[a-zA-Z\s]+$/',
                 Rule::unique('jagals', 'nama_jagal')->where('is_deleted', 0),
             ],
-            'keterangan' => 'nullable|string',
+            'keterangan' => 'nullable|string|max:500',
         ], [
             'nama_jagal.min'    => 'Nama jagal minimal 3 karakter.',
             'nama_jagal.max'    => 'Nama jagal maksimal 30 karakter.',
             'nama_jagal.regex'  => 'Nama jagal hanya boleh berisi huruf dan spasi.',
             'nama_jagal.unique' => 'Nama jagal sudah terdaftar, silakan gunakan nama lain.',
+            'keterangan.max'    => 'Keterangan maksimal 500 karakter.',
         ]);
 
         Jagal::create([
-            'nama_jagal' => $request->nama_jagal,
-            'keterangan' => $request->keterangan,
+            'nama_jagal' => $validated['nama_jagal'],
+            'keterangan' => $validated['keterangan'] ?? null,
             'is_deleted' => 0,
         ]);
 
@@ -225,58 +256,75 @@ class ProdukController extends Controller
 
     public function updateJagal(Request $request, $id)
     {
+        $jagal = Jagal::where('id_jagal', $id)->where('is_deleted', 0)->firstOrFail();
+
         $request->merge([
             'nama_jagal' => preg_replace('/\s+/', ' ', trim((string) $request->nama_jagal)),
         ]);
 
-        $request->validate([
+        $validated = $request->validate([
             'nama_jagal' => [
                 'required',
                 'string',
                 'min:3',
                 'max:30',
                 'regex:/^[a-zA-Z\s]+$/',
-                Rule::unique('jagals', 'nama_jagal')->where('is_deleted', 0)->ignore($id, 'id_jagal'),
+                Rule::unique('jagals', 'nama_jagal')->where('is_deleted', 0)->ignore($jagal->id_jagal, 'id_jagal'),
             ],
-            'keterangan' => 'nullable|string',
+            'keterangan' => 'nullable|string|max:500',
         ], [
             'nama_jagal.min'    => 'Nama jagal minimal 3 karakter.',
             'nama_jagal.max'    => 'Nama jagal maksimal 30 karakter.',
             'nama_jagal.regex'  => 'Nama jagal hanya boleh berisi huruf dan spasi.',
             'nama_jagal.unique' => 'Nama jagal sudah digunakan oleh data jagal lain.',
+            'keterangan.max'    => 'Keterangan maksimal 500 karakter.',
         ]);
 
-        Jagal::where('id_jagal', $id)->update([
-            'nama_jagal' => $request->nama_jagal,
-            'keterangan' => $request->keterangan,
-        ]);
+        DB::transaction(function () use ($jagal, $validated) {
+            $jagal->update([
+                'nama_jagal' => $validated['nama_jagal'],
+                'keterangan' => $validated['keterangan'] ?? null,
+            ]);
 
-        Produk::where('id_jagal', $id)->update(['nama_jagal' => $request->nama_jagal]);
+            Produk::where('id_jagal', $jagal->id_jagal)->update([
+                'nama_jagal' => $validated['nama_jagal'],
+            ]);
+        });
 
         return redirect()->route('produk.index', ['tab' => 'jagal'])->with('success', 'Data jagal berhasil diperbarui!');
     }
 
     public function destroyJagal($id)
     {
-        $masihDipakai = Produk::where('id_jagal', $id)->where('is_deleted', 0)->exists();
+        $jagal = Jagal::where('id_jagal', $id)->where('is_deleted', 0)->firstOrFail();
+
+        $masihDipakai = Produk::where('id_jagal', $jagal->id_jagal)->where('is_deleted', 0)->exists();
         if ($masihDipakai) {
             return redirect()->route('produk.index', ['tab' => 'jagal'])
                 ->with('error', 'Jagal tidak bisa dihapus karena masih terhubung dengan produk aktif.');
         }
 
-        Jagal::where('id_jagal', $id)->update(['is_deleted' => 1]);
+        $jagal->update(['is_deleted' => 1]);
         return redirect()->route('produk.index', ['tab' => 'jagal'])->with('success', 'Data jagal berhasil dihapus.');
     }
 
-    private function validasiProduk(Request $request)
+    private function validasiProduk(Request $request, $currentJagalId = null): array
     {
-        $request->validate([
+        $jagalRule = Rule::exists('jagals', 'id_jagal')->where(function ($q) use ($currentJagalId) {
+            if ($currentJagalId) {
+                $q->where('is_deleted', 0)->orWhere('id_jagal', $currentJagalId);
+            } else {
+                $q->where('is_deleted', 0);
+            }
+        });
+
+        return $request->validate([
             'nama_produk' => ['required', 'string', 'min:3', 'max:50', 'regex:/^[a-zA-Z]{3}[a-zA-Z0-9\s]*$/'],
             'foto'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
             'kategori'    => 'required|in:Daging,Tulang,Buntut,Jeroan,Kaki',
             'harga_awal'  => 'required|integer|min:1001|max:1000000',
             'harga_jual'  => 'required|integer|gte:harga_awal|max:1000000',
-            'id_jagal'    => 'required|exists:jagals,id_jagal',
+            'id_jagal'    => ['required', $jagalRule],
         ], [
             'nama_produk.regex' => 'Nama produk minimal 3 huruf di awal dan tanpa simbol.',
             'foto.image'        => 'File foto produk harus berupa gambar.',
@@ -287,6 +335,7 @@ class ProdukController extends Controller
             'harga_jual.gte'    => 'Harga jual tidak boleh lebih kecil dari harga modal.',
             'harga_jual.max'    => 'Harga jual maksimal Rp 1.000.000.',
             'id_jagal.required' => 'Silakan pilih jagal terlebih dahulu.',
+            'id_jagal.exists'   => 'Jagal yang dipilih tidak valid atau sudah dihapus.',
         ]);
     }
 }

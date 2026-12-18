@@ -1,6 +1,10 @@
 @extends('layouts.app')
 
 @section('content')
+@php
+    $totalBebanDisplay = (int) $totalBayarJagal + (int) $totalPengeluaran;
+    $todayLabel = \Carbon\Carbon::today()->locale('id')->translatedFormat('d M Y');
+@endphp
 <style>
     /* Pastikan Top Bar selalu berada di atas konten dashboard saat scroll */
     header, nav {
@@ -308,7 +312,7 @@
                                     $buyerCount = isset($pembeliPerProduk[$prod->id_produk]) ? count($pembeliPerProduk[$prod->id_produk]['pembeli_list']) : 0;
                                 @endphp
                                 <button type="button"
-                                        @click="showProductBuyers({{ $prod->id_produk }})"
+                                        @click="showProductBuyers({{ (int) $prod->id_produk }})"
                                         class="product-slide-card group">
                                     <div style="width: 48px; height: 48px; min-width: 48px; border: 1px solid #EAECEF;" class="rounded-xl bg-white flex items-center justify-center overflow-hidden">
                                         @if($prod->foto)
@@ -384,7 +388,7 @@
                         <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-700">
                             Piutang Tempo
                         </span>
-                        <a href="{{ route('keuangan.index') }}" class="text-[11px] text-gray-400 hover:text-[#842529] hover:underline">Lihat rincian →</a>
+                        <a href="{{ route('keuangan.index', ['tab' => 'piutang']) }}" class="text-[11px] text-gray-400 hover:text-[#842529] hover:underline">Lihat rincian →</a>
                     </div>
                 </div>
             </div>
@@ -403,7 +407,7 @@
                     </h2>
                     <div class="flex flex-wrap items-center gap-2 mt-2">
                         <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700">
-                            Pengeluaran: Rp {{ number_format($totalPengeluaran, 0, ',', '.') }}
+                            Beban (Jagal + Ops): Rp {{ number_format($totalBebanDisplay, 0, ',', '.') }}
                         </span>
                     </div>
                 </div>
@@ -430,16 +434,21 @@
 
                     <!-- Filter Mode (Hari / Minggu / Tahun) & Datepicker -->
                     <form action="{{ route('dashboard') }}" method="GET" class="flex flex-wrap items-center gap-2">
+                        <input type="hidden" name="periode" id="dashboardPeriodeInput" value="{{ $periode }}">
+
                         <div style="border: 1px solid #EAECEF;" class="inline-flex bg-gray-100 p-0.5 rounded-xl">
-                            <button type="submit" name="periode" value="hari"
+                            <button type="submit"
+                                    onclick="document.getElementById('dashboardPeriodeInput').value='hari'"
                                     class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all {{ $periode === 'hari' ? 'bg-white text-[#842529] shadow-xs' : 'text-gray-500 hover:text-gray-800' }}">
                                 Hari
                             </button>
-                            <button type="submit" name="periode" value="minggu"
+                            <button type="submit"
+                                    onclick="document.getElementById('dashboardPeriodeInput').value='minggu'"
                                     class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all {{ $periode === 'minggu' ? 'bg-white text-[#842529] shadow-xs' : 'text-gray-500 hover:text-gray-800' }}">
                                 Minggu
                             </button>
-                            <button type="submit" name="periode" value="tahun"
+                            <button type="submit"
+                                    onclick="document.getElementById('dashboardPeriodeInput').value='tahun'"
                                     class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all {{ $periode === 'tahun' ? 'bg-white text-[#842529] shadow-xs' : 'text-gray-500 hover:text-gray-800' }}">
                                 Tahun
                             </button>
@@ -447,8 +456,10 @@
 
                         <input type="date" 
                                name="tanggal" 
+                               min="2015-01-01"
+                               max="2100-12-31"
                                value="{{ $tanggalDipilih }}"
-                               onchange="this.form.action='{{ route('dashboard', ['periode' => $periode]) }}'; this.form.submit();"
+                               onchange="this.form.submit();"
                                title="Pilih tanggal acuan grafik"
                                style="background-color: #FAFAFB; border: 1px solid #EAECEF;"
                                class="rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#842529]">
@@ -511,7 +522,7 @@
                         </div>
                         <div class="min-w-0">
                             <h3 class="text-sm font-bold text-gray-900 truncate">Pemesanan Hari Ini</h3>
-                            <p class="text-[11px] text-gray-400">{{ date('d M Y') }}</p>
+                            <p class="text-[11px] text-gray-400">{{ $todayLabel }}</p>
                         </div>
                     </div>
 
@@ -530,8 +541,8 @@
                     @forelse($orderanHariIni as $ord)
                         @php
                             $totalOrder = $ord->detail->sum('subtotal');
-                            $statusLower = strtolower($ord->status_pemesanan);
-                            $isCancelled = in_array($statusLower, ['ditolak', 'dibatalkan']);
+                            $statusLower = strtolower((string) $ord->status_pemesanan);
+                            $isCancelled = in_array($statusLower, ['ditolak', 'dibatalkan'], true);
                             $statusLabel = $isCancelled ? 'Dibatalkan' : ucfirst($ord->status_pemesanan);
                         @endphp
                         <div class="soft-subcard p-3 text-xs space-y-1.5">
@@ -579,7 +590,7 @@
                         </div>
                         <div class="min-w-0">
                             <h3 class="text-sm font-bold text-gray-900 truncate">Pengadaan Produk Hari Ini</h3>
-                            <p class="text-[11px] text-gray-400">{{ date('d M Y') }}</p>
+                            <p class="text-[11px] text-gray-400">{{ $todayLabel }}</p>
                         </div>
                     </div>
 
@@ -739,7 +750,7 @@
 
 </div>
 
-<!-- Chart.js CDN & Inisialisasi Grafik Garis + Donat -->
+<!-- Chart.js CDN (disarankan dipindah ke bundle Vite atau tambahkan SRI hash resmi) -->
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -754,16 +765,16 @@ document.addEventListener('DOMContentLoaded', function () {
         gradientOmzet.addColorStop(0, 'rgba(132, 37, 41, 0.16)');
         gradientOmzet.addColorStop(1, 'rgba(132, 37, 41, 0.0)');
 
-        const beratData = @json($chartBerat);
+        const beratData = {{ Js::from($chartBerat) }};
 
         new Chart(lineCanvas, {
             type: 'line',
             data: {
-                labels: @json($chartLabels),
+                labels: {{ Js::from($chartLabels) }},
                 datasets: [
                     {
                         label: 'Penjualan (Omzet)',
-                        data: @json($chartPenjualan),
+                        data: {{ Js::from($chartPenjualan) }},
                         borderColor: '#842529',
                         backgroundColor: gradientOmzet,
                         borderWidth: 2.5,
@@ -777,7 +788,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     },
                     {
                         label: 'Keuntungan Bersih',
-                        data: @json($chartKeuntungan),
+                        data: {{ Js::from($chartKeuntungan) }},
                         borderColor: '#10b981',
                         backgroundColor: 'transparent',
                         borderWidth: 2,
@@ -868,13 +879,13 @@ document.addEventListener('DOMContentLoaded', function () {
     const profitCanvas = document.getElementById('profitDoughnutChart');
     if (profitCanvas) {
         const labaVal = Math.max(0, {{ (int) $labaRugi }});
-        const bebanVal = Math.max(0, {{ (int) $totalPengeluaran }});
+        const bebanVal = Math.max(0, {{ $totalBebanDisplay }});
         const hasData = (labaVal + bebanVal) > 0;
 
         new Chart(profitCanvas, {
             type: 'doughnut',
             data: {
-                labels: hasData ? ['Keuntungan Bersih', 'Beban Pengeluaran'] : ['Belum Ada Data'],
+                labels: hasData ? ['Keuntungan Bersih', 'Beban (Jagal + Operasional)'] : ['Belum Ada Data'],
                 datasets: [{
                     data: hasData ? [labaVal, bebanVal] : [1],
                     backgroundColor: hasData ? ['#842529', '#f59e0b'] : ['#e5e7eb'],

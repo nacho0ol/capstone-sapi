@@ -15,12 +15,12 @@ use App\Http\Controllers\StokBarangController;
 
 // Rute Autentikasi Pengguna
 Route::get('/login', [AuthController::class, 'showLoginForm'])->name('login');
-Route::post('/login', [AuthController::class, 'login'])->name('login.post');
+Route::post('/login', [AuthController::class, 'login'])->name('login.post')->middleware(['guest', 'throttle:5,1']);
 
 Route::get('/forgot-password', [AuthController::class, 'showLinkRequestForm'])->name('password.request')->middleware('guest');
-Route::post('/forgot-password', [AuthController::class, 'sendResetLinkEmail'])->name('password.email')->middleware('guest');
+Route::post('/forgot-password', [AuthController::class, 'sendResetLinkEmail'])->name('password.email')->middleware(['guest', 'throttle:3,1']);
 Route::get('/reset-password/{token}', [AuthController::class, 'showResetForm'])->name('password.reset')->middleware('guest');
-Route::post('/reset-password', [AuthController::class, 'resetPassword'])->name('password.update')->middleware('guest');
+Route::post('/reset-password', [AuthController::class, 'resetPassword'])->name('password.update')->middleware(['guest', 'throttle:5,1']);
 
 // Rute yang Memerlukan Hak Akses Login
 Route::middleware('auth')->group(function () {
@@ -35,6 +35,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/transaksi/{id}/edit', [PesananController::class, 'edit'])->name('transaksi.edit');
     Route::put('/transaksi/{id}', [PesananController::class, 'update'])->name('transaksi.update');
     Route::post('/transaksi/cancel/{id}', [PesananController::class, 'cancel'])->name('transaksi.cancel');
+    Route::post('/transaksi/{id}/status', [PesananController::class, 'updateStatus'])->name('transaksi.status');
     Route::put('/transaksi/{id}/komplain', [PesananController::class, 'updateKomplain'])->name('transaksi.komplain');
 
     // 3. Pengadaan Produk (Pemasokan Daging)
@@ -63,11 +64,12 @@ Route::middleware('auth')->group(function () {
     // 6. Pembayaran, Tagihan & Pengeluaran
     Route::get('/keuangan', [KeuanganController::class, 'index'])->name('keuangan.index');
     Route::post('/pengaturan/notifikasi', [KeuanganController::class, 'updateNotifikasi'])->name('pengaturan.notifikasi');
-    Route::post('/pengaturan/notifikasi/test', [KeuanganController::class, 'testNotifikasi'])->name('pengaturan.notifikasi.test');
-    Route::post('/pengaturan/notifikasi/kirim', [KeuanganController::class, 'kirimPengingatManual'])->name('pengaturan.notifikasi.kirim');
+    Route::post('/pengaturan/notifikasi/test', [KeuanganController::class, 'testNotifikasi'])->name('pengaturan.notifikasi.test')->middleware('throttle:5,1');
+    Route::post('/pengaturan/notifikasi/kirim', [KeuanganController::class, 'kirimPengingatManual'])->name('pengaturan.notifikasi.kirim')->middleware('throttle:5,1');
 
     Route::get('/piutang', [PiutangController::class, 'index'])->name('piutang.index');
     Route::post('/piutang/bayar/{id}', [PiutangController::class, 'updatePembayaran'])->name('piutang.bayar');
+    Route::post('/piutang/bayar-pending/{id}', [PiutangController::class, 'bayarPending'])->name('piutang.bayar-pending');
 
     Route::get('/pengeluaran', [PengeluaranController::class, 'index'])->name('pengeluaran.index');
     Route::post('/pengeluaran/store', [PengeluaranController::class, 'store'])->name('pengeluaran.store');
@@ -77,7 +79,7 @@ Route::middleware('auth')->group(function () {
     // 7. Profil
     Route::get('/profil', [ProfilController::class, 'index'])->name('profil.index');
     Route::put('/profil/update', [ProfilController::class, 'update'])->name('profil.update');
-    Route::put('/profil/password', [ProfilController::class, 'updatePassword'])->name('profil.password.update');
+    Route::put('/profil/password', [ProfilController::class, 'updatePassword'])->name('profil.password.update')->middleware('throttle:5,1');
 
     // 8. Stok Barang
     Route::get('/stok-barang', [StokBarangController::class, 'index'])->name('stok.index');
