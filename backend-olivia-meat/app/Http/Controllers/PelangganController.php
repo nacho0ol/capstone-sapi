@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Pelanggan;
 use App\Models\Pesanan;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class PelangganController extends Controller
 {
@@ -83,7 +85,39 @@ class PelangganController extends Controller
     public function store(Request $request)
     {
         $validated = $this->validasiPelanggan($request);
-        $pelanggan = Pelanggan::create([...$validated, 'is_deleted' => 0]);
+
+        $lockKey = $this->acquireNamedLock(
+            'pelanggan:' . mb_strtolower($validated['nama_pelanggan']) . ':' . $validated['no_telp']
+        );
+        if ($lockKey === false) {
+            $msg = 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.';
+            if ($request->wantsJson()) {
+                return response()->json(['message' => $msg], 429);
+            }
+            return redirect()->back()->withInput()->with('error', $msg);
+        }
+
+        try {
+            $duplikat = Pelanggan::where('is_deleted', 0)
+                ->where('nama_pelanggan', $validated['nama_pelanggan'])
+                ->where('no_telp', $validated['no_telp'])
+                ->exists();
+
+            if ($duplikat) {
+                $msg = 'Pembeli dengan nama dan nomor telepon tersebut sudah terdaftar.';
+                if ($request->wantsJson()) {
+                    return response()->json([
+                        'message' => $msg,
+                        'errors'  => ['no_telp' => [$msg]],
+                    ], 422);
+                }
+                return redirect()->back()->withInput()->withErrors(['no_telp' => $msg]);
+            }
+
+            $pelanggan = Pelanggan::create([...$validated, 'is_deleted' => 0]);
+        } finally {
+            $this->releaseNamedLock($lockKey);
+        }
 
         if ($request->wantsJson()) {
             return response()->json(['message' => 'Pelanggan berhasil disimpan', 'data' => $pelanggan], 201);
@@ -94,9 +128,33 @@ class PelangganController extends Controller
 
     public function update(Request $request, $id)
     {
-        $validated = $this->validasiPelanggan($request);
         $pelanggan = Pelanggan::where('is_deleted', 0)->findOrFail($id);
-        $pelanggan->update($validated);
+        $validated = $this->validasiPelanggan($request, (int) $pelanggan->id_pelanggan);
+
+        $lockKey = $this->acquireNamedLock(
+            'pelanggan:' . mb_strtolower($validated['nama_pelanggan']) . ':' . $validated['no_telp']
+        );
+        if ($lockKey === false) {
+            return redirect()->back()->withInput()
+                ->with('error', 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.');
+        }
+
+        try {
+            $duplikat = Pelanggan::where('is_deleted', 0)
+                ->where('nama_pelanggan', $validated['nama_pelanggan'])
+                ->where('no_telp', $validated['no_telp'])
+                ->where('id_pelanggan', '!=', $pelanggan->id_pelanggan)
+                ->exists();
+
+            if ($duplikat) {
+                return redirect()->back()->withInput()
+                    ->withErrors(['no_telp' => 'Pembeli dengan nama dan nomor telepon tersebut sudah terdaftar.']);
+            }
+
+            $pelanggan->update($validated);
+        } finally {
+            $this->releaseNamedLock($lockKey);
+        }
 
         return redirect()->route('pelanggan.index')->with('success', 'Data pelanggan berhasil diperbarui!');
     }
@@ -109,17 +167,68 @@ class PelangganController extends Controller
         return redirect()->route('pelanggan.index')->with('success', 'Pelanggan berhasil dihapus.');
     }
 
-    private function validasiPelanggan(Request $request): array
+    private function validasiPelanggan(Request $request, ?int $ignoreId = null): array
     {
+        $namaNormalized = preg_replace('/\s+/', ' ', trim((string) $request->nama_pelanggan));
+        $noTelpNormalized = trim((string) $request->no_telp);
+        $alamatNormalized = trim((string) $request->alamat);
+
+        $request->merge([
+            'nama_pelanggan' => $namaNormalized,
+            'no_telp'        => $noTelpNormalized,
+            'alamat'         => $alamatNormalized,
+        ]);
+
+        $uniqueRule = Rule::unique('pelanggans', 'no_telp')->where(function ($q) use ($namaNormalized) {
+            $q->where('is_deleted', 0)
+                ->where('nama_pelanggan', $namaNormalized);
+        });
+
+        if ($ignoreId !== null) {
+            $uniqueRule->ignore($ignoreId, 'id_pelanggan');
+        }
+
         return $request->validate([
             'nama_pelanggan'         => ['required', 'string', 'min:3', 'max:100', 'regex:/^[a-zA-Z][a-zA-Z\s]*$/'],
-            'no_telp'                => ['required', 'regex:/^08[0-9]{8,13}$/'],
+            'no_telp'                => ['required', 'regex:/^08[0-9]{8,13}$/', $uniqueRule],
             'alamat'                 => 'required|string|min:5|max:255',
             'batas_toleransi_khusus' => 'nullable|integer|min:0|max:365',
         ], [
             'nama_pelanggan.regex'       => 'Nama pelanggan harus diawali huruf dan tidak boleh mengandung angka/simbol.',
             'no_telp.regex'              => 'Nomor telepon tidak valid. Harus diawali "08" dan terdiri dari 10-15 digit angka.',
+            'no_telp.unique'             => 'Pembeli dengan nama dan nomor telepon tersebut sudah terdaftar.',
             'batas_toleransi_khusus.min' => 'Batas toleransi tidak boleh kurang dari 0 hari.',
         ]);
+    }
+
+    private function acquireNamedLock(string $name, int $timeout = 5): string|false|null
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            return null;
+        }
+
+        $lockKey = 'omnf_' . md5($name);
+        try {
+            $row = DB::selectOne('SELECT GET_LOCK(?, ?) AS locked', [$lockKey, $timeout]);
+            if ($row && (int) $row->locked === 1) {
+                return $lockKey;
+            }
+            return ($row && $row->locked !== null && (int) $row->locked === 0) ? false : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function releaseNamedLock(string|false|null $lockKey): void
+    {
+        if (!is_string($lockKey) || DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
+        try {
+            DB::selectOne('SELECT RELEASE_LOCK(?)', [$lockKey]);
+        } catch (\Throwable) {
+            // Abaikan error saat melepas lock
+        }
     }
 }

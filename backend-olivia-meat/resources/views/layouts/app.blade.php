@@ -60,14 +60,14 @@
                         </div>
                     </div>
 
-    <!-- Tombol Tutup Sidebar di Mobile -->
-    <button type="button" 
-            @click="mobileSidebar = false" 
-            aria-label="Tutup Menu"
-            class="md:hidden w-8 h-8 shrink-0 flex items-center justify-center text-gray-500 hover:text-[#842529] bg-gray-100 hover:bg-gray-200 rounded-xl transition-colors">
-        <x-lucide-x class="w-4 h-4" />
-    </button>
-</div>
+                    <!-- Tombol Tutup Sidebar di Mobile -->
+                    <button type="button" 
+                            @click="mobileSidebar = false" 
+                            aria-label="Tutup Menu"
+                            class="md:hidden w-8 h-8 shrink-0 flex items-center justify-center text-gray-500 hover:text-[#842529] bg-gray-100 hover:bg-gray-200 rounded-xl transition-colors">
+                        <x-lucide-x class="w-4 h-4" />
+                    </button>
+                </div>
 
                 <!-- Menu Navigasi Sidebar -->
                 @php
@@ -306,5 +306,70 @@
         </div>
     </div>
 
+    <!-- PENGUNCI DOUBLE SUBMIT GLOBAL -->
+    <script>
+        document.addEventListener('submit', function (e) {
+            const form = e.target;
+            if (!(form instanceof HTMLFormElement)) return;
+
+            const method = (form.getAttribute('method') || 'GET').toUpperCase();
+            if (
+                method === 'GET' ||
+                e.defaultPrevented ||
+                form.hasAttribute('data-no-lock') ||
+                form.getAttribute('target') === '_blank'
+            ) {
+                return;
+            }
+
+            if (form.dataset.submitting === 'true') {
+                e.preventDefault();
+                return;
+            }
+
+            form.dataset.submitting = 'true';
+
+            const submitButtons = form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]');
+            setTimeout(function () {
+                submitButtons.forEach(function (btn) {
+                    if (btn.disabled) return;
+                    btn.dataset.lockedByGlobal = 'true';
+
+                    const hasAlpineText = btn.hasAttribute('x-text') || btn.querySelector('[x-text]');
+                    if (btn.tagName === 'BUTTON' && !hasAlpineText) {
+                        btn.dataset.originalHtml = btn.innerHTML;
+                        btn.textContent = btn.dataset.loadingText || 'Memproses...';
+                    } else if (btn.tagName === 'INPUT') {
+                        btn.dataset.originalValue = btn.value;
+                        btn.value = btn.dataset.loadingText || 'Memproses...';
+                    }
+
+                    btn.classList.add('opacity-60', 'cursor-not-allowed');
+                    btn.disabled = true;
+                });
+            }, 0);
+        });
+
+        window.addEventListener('pageshow', function (event) {
+            if (!event.persisted) return;
+
+            document.querySelectorAll('form[data-submitting="true"]').forEach(function (form) {
+                delete form.dataset.submitting;
+                form.querySelectorAll('[data-locked-by-global="true"]').forEach(function (btn) {
+                    btn.disabled = false;
+                    btn.classList.remove('opacity-60', 'cursor-not-allowed');
+                    if (btn.dataset.originalHtml !== undefined) {
+                        btn.innerHTML = btn.dataset.originalHtml;
+                        delete btn.dataset.originalHtml;
+                    }
+                    if (btn.dataset.originalValue !== undefined) {
+                        btn.value = btn.dataset.originalValue;
+                        delete btn.dataset.originalValue;
+                    }
+                    delete btn.dataset.lockedByGlobal;
+                });
+            });
+        });
+    </script>
 </body>
 </html>

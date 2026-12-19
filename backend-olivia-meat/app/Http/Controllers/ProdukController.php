@@ -143,12 +143,30 @@ class ProdukController extends Controller
         $validated = $this->validasiProduk($request);
         $jagal = Jagal::where('is_deleted', 0)->findOrFail($validated['id_jagal']);
 
-        $fotoPath = null;
-        if ($request->hasFile('foto')) {
-            $fotoPath = $request->file('foto')->store('produk', 'public');
+        $lockKey = $this->acquireNamedLock(
+            'produk:' . $jagal->id_jagal . ':' . mb_strtolower($validated['nama_produk'])
+        );
+        if ($lockKey === false) {
+            return redirect()->back()->withInput()
+                ->with('error', 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.');
         }
 
+        $fotoPath = null;
         try {
+            $duplikat = Produk::where('is_deleted', 0)
+                ->where('id_jagal', $jagal->id_jagal)
+                ->where('nama_produk', $validated['nama_produk'])
+                ->exists();
+
+            if ($duplikat) {
+                return redirect()->back()->withInput()
+                    ->withErrors(['nama_produk' => 'Nama produk sudah terdaftar pada jagal tersebut, silakan gunakan nama lain atau pilih jagal berbeda.']);
+            }
+
+            if ($request->hasFile('foto')) {
+                $fotoPath = $request->file('foto')->store('produk', 'public');
+            }
+
             Produk::create([
                 'nama_produk' => $validated['nama_produk'],
                 'foto'        => $fotoPath,
@@ -164,6 +182,8 @@ class ProdukController extends Controller
                 Storage::disk('public')->delete($fotoPath);
             }
             throw $e;
+        } finally {
+            $this->releaseNamedLock($lockKey);
         }
 
         return redirect()->route('produk.index', ['tab' => 'produk'])->with('success', 'Produk baru berhasil disimpan!');
@@ -172,18 +192,39 @@ class ProdukController extends Controller
     public function update(Request $request, $id)
     {
         $produk = Produk::where('id_produk', $id)->where('is_deleted', 0)->firstOrFail();
-        $validated = $this->validasiProduk($request, $produk->id_jagal);
-        $jagal = Jagal::where('is_deleted', 0)
-            ->orWhere('id_jagal', $produk->id_jagal)
+        $validated = $this->validasiProduk($request, $produk->id_jagal, (int) $produk->id_produk);
+        $jagal = Jagal::where(function ($q) use ($produk) {
+                $q->where('is_deleted', 0)
+                    ->orWhere('id_jagal', $produk->id_jagal);
+            })
             ->findOrFail($validated['id_jagal']);
+
+        $lockKey = $this->acquireNamedLock(
+            'produk:' . $jagal->id_jagal . ':' . mb_strtolower($validated['nama_produk'])
+        );
+        if ($lockKey === false) {
+            return redirect()->back()->withInput()
+                ->with('error', 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.');
+        }
 
         $oldFotoPath = $produk->foto;
         $newFotoPath = null;
-        if ($request->hasFile('foto')) {
-            $newFotoPath = $request->file('foto')->store('produk', 'public');
-        }
-
         try {
+            $duplikat = Produk::where('is_deleted', 0)
+                ->where('id_jagal', $jagal->id_jagal)
+                ->where('nama_produk', $validated['nama_produk'])
+                ->where('id_produk', '!=', $produk->id_produk)
+                ->exists();
+
+            if ($duplikat) {
+                return redirect()->back()->withInput()
+                    ->withErrors(['nama_produk' => 'Nama produk sudah digunakan oleh produk lain pada jagal tersebut.']);
+            }
+
+            if ($request->hasFile('foto')) {
+                $newFotoPath = $request->file('foto')->store('produk', 'public');
+            }
+
             $produk->update([
                 'nama_produk' => $validated['nama_produk'],
                 'foto'        => $newFotoPath ?? $oldFotoPath,
@@ -198,6 +239,8 @@ class ProdukController extends Controller
                 Storage::disk('public')->delete($newFotoPath);
             }
             throw $e;
+        } finally {
+            $this->releaseNamedLock($lockKey);
         }
 
         // Hapus file foto lama hanya setelah update DB berhasil
@@ -245,11 +288,30 @@ class ProdukController extends Controller
             'keterangan.max'    => 'Keterangan maksimal 500 karakter.',
         ]);
 
-        Jagal::create([
-            'nama_jagal' => $validated['nama_jagal'],
-            'keterangan' => $validated['keterangan'] ?? null,
-            'is_deleted' => 0,
-        ]);
+        $lockKey = $this->acquireNamedLock('jagal:' . mb_strtolower($validated['nama_jagal']));
+        if ($lockKey === false) {
+            return redirect()->back()->withInput()
+                ->with('error', 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.');
+        }
+
+        try {
+            $duplikat = Jagal::where('is_deleted', 0)
+                ->where('nama_jagal', $validated['nama_jagal'])
+                ->exists();
+
+            if ($duplikat) {
+                return redirect()->back()->withInput()
+                    ->withErrors(['nama_jagal' => 'Nama jagal sudah terdaftar, silakan gunakan nama lain.']);
+            }
+
+            Jagal::create([
+                'nama_jagal' => $validated['nama_jagal'],
+                'keterangan' => $validated['keterangan'] ?? null,
+                'is_deleted' => 0,
+            ]);
+        } finally {
+            $this->releaseNamedLock($lockKey);
+        }
 
         return redirect()->route('produk.index', ['tab' => 'jagal'])->with('success', 'Data jagal baru berhasil ditambahkan!');
     }
@@ -280,16 +342,36 @@ class ProdukController extends Controller
             'keterangan.max'    => 'Keterangan maksimal 500 karakter.',
         ]);
 
-        DB::transaction(function () use ($jagal, $validated) {
-            $jagal->update([
-                'nama_jagal' => $validated['nama_jagal'],
-                'keterangan' => $validated['keterangan'] ?? null,
-            ]);
+        $lockKey = $this->acquireNamedLock('jagal:' . mb_strtolower($validated['nama_jagal']));
+        if ($lockKey === false) {
+            return redirect()->back()->withInput()
+                ->with('error', 'Permintaan sedang diproses. Silakan coba beberapa saat lagi.');
+        }
 
-            Produk::where('id_jagal', $jagal->id_jagal)->update([
-                'nama_jagal' => $validated['nama_jagal'],
-            ]);
-        });
+        try {
+            $duplikat = Jagal::where('is_deleted', 0)
+                ->where('nama_jagal', $validated['nama_jagal'])
+                ->where('id_jagal', '!=', $jagal->id_jagal)
+                ->exists();
+
+            if ($duplikat) {
+                return redirect()->back()->withInput()
+                    ->withErrors(['nama_jagal' => 'Nama jagal sudah digunakan oleh data jagal lain.']);
+            }
+
+            DB::transaction(function () use ($jagal, $validated) {
+                $jagal->update([
+                    'nama_jagal' => $validated['nama_jagal'],
+                    'keterangan' => $validated['keterangan'] ?? null,
+                ]);
+
+                Produk::where('id_jagal', $jagal->id_jagal)->update([
+                    'nama_jagal' => $validated['nama_jagal'],
+                ]);
+            });
+        } finally {
+            $this->releaseNamedLock($lockKey);
+        }
 
         return redirect()->route('produk.index', ['tab' => 'jagal'])->with('success', 'Data jagal berhasil diperbarui!');
     }
@@ -308,8 +390,12 @@ class ProdukController extends Controller
         return redirect()->route('produk.index', ['tab' => 'jagal'])->with('success', 'Data jagal berhasil dihapus.');
     }
 
-    private function validasiProduk(Request $request, $currentJagalId = null): array
+    private function validasiProduk(Request $request, $currentJagalId = null, ?int $ignoreProdukId = null): array
     {
+        $request->merge([
+            'nama_produk' => preg_replace('/\s+/', ' ', trim((string) $request->nama_produk)),
+        ]);
+
         $jagalRule = Rule::exists('jagals', 'id_jagal')->where(function ($q) use ($currentJagalId) {
             if ($currentJagalId) {
                 $q->where('is_deleted', 0)->orWhere('id_jagal', $currentJagalId);
@@ -318,24 +404,72 @@ class ProdukController extends Controller
             }
         });
 
+        $idJagalInt = filter_var($request->input('id_jagal'), FILTER_VALIDATE_INT);
+        $uniqueProdukRule = Rule::unique('produks', 'nama_produk')->where(function ($q) use ($idJagalInt) {
+            $q->where('is_deleted', 0);
+            if ($idJagalInt !== false && $idJagalInt > 0) {
+                $q->where('id_jagal', $idJagalInt);
+            } else {
+                $q->whereRaw('1 = 0');
+            }
+        });
+
+        if ($ignoreProdukId !== null) {
+            $uniqueProdukRule->ignore($ignoreProdukId, 'id_produk');
+        }
+
         return $request->validate([
-            'nama_produk' => ['required', 'string', 'min:3', 'max:50', 'regex:/^[a-zA-Z]{3}[a-zA-Z0-9\s]*$/'],
+            'nama_produk' => ['required', 'string', 'min:3', 'max:50', 'regex:/^[a-zA-Z]{3}[a-zA-Z0-9\s]*$/', $uniqueProdukRule],
             'foto'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
             'kategori'    => 'required|in:Daging,Tulang,Buntut,Jeroan,Kaki',
             'harga_awal'  => 'required|integer|min:1001|max:1000000',
             'harga_jual'  => 'required|integer|gte:harga_awal|max:1000000',
             'id_jagal'    => ['required', $jagalRule],
         ], [
-            'nama_produk.regex' => 'Nama produk minimal 3 huruf di awal dan tanpa simbol.',
-            'foto.image'        => 'File foto produk harus berupa gambar.',
-            'foto.mimes'        => 'Format foto harus JPG, JPEG, PNG, atau WEBP.',
-            'foto.max'          => 'Ukuran foto maksimal 2 MB.',
-            'harga_awal.min'    => 'Harga modal/awal harus lebih dari Rp 1.000.',
-            'harga_awal.max'    => 'Harga modal/awal maksimal Rp 1.000.000.',
-            'harga_jual.gte'    => 'Harga jual tidak boleh lebih kecil dari harga modal.',
-            'harga_jual.max'    => 'Harga jual maksimal Rp 1.000.000.',
-            'id_jagal.required' => 'Silakan pilih jagal terlebih dahulu.',
-            'id_jagal.exists'   => 'Jagal yang dipilih tidak valid atau sudah dihapus.',
+            'nama_produk.regex'  => 'Nama produk minimal 3 huruf di awal dan tanpa simbol.',
+            'nama_produk.unique' => $ignoreProdukId !== null
+                ? 'Nama produk sudah digunakan oleh produk lain pada jagal tersebut.'
+                : 'Nama produk sudah terdaftar pada jagal tersebut, silakan gunakan nama lain atau pilih jagal berbeda.',
+            'foto.image'         => 'File foto produk harus berupa gambar.',
+            'foto.mimes'         => 'Format foto harus JPG, JPEG, PNG, atau WEBP.',
+            'foto.max'           => 'Ukuran foto maksimal 2 MB.',
+            'harga_awal.min'     => 'Harga modal/awal harus lebih dari Rp 1.000.',
+            'harga_awal.max'     => 'Harga modal/awal maksimal Rp 1.000.000.',
+            'harga_jual.gte'     => 'Harga jual tidak boleh lebih kecil dari harga modal.',
+            'harga_jual.max'     => 'Harga jual maksimal Rp 1.000.000.',
+            'id_jagal.required'  => 'Silakan pilih jagal terlebih dahulu.',
+            'id_jagal.exists'    => 'Jagal yang dipilih tidak valid atau sudah dihapus.',
         ]);
+    }
+
+    private function acquireNamedLock(string $name, int $timeout = 5): string|false|null
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            return null;
+        }
+
+        $lockKey = 'omnf_' . md5($name);
+        try {
+            $row = DB::selectOne('SELECT GET_LOCK(?, ?) AS locked', [$lockKey, $timeout]);
+            if ($row && (int) $row->locked === 1) {
+                return $lockKey;
+            }
+            return ($row && $row->locked !== null && (int) $row->locked === 0) ? false : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function releaseNamedLock(string|false|null $lockKey): void
+    {
+        if (!is_string($lockKey) || DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
+        try {
+            DB::selectOne('SELECT RELEASE_LOCK(?)', [$lockKey]);
+        } catch (\Throwable) {
+            // Abaikan error saat melepas lock
+        }
     }
 }
