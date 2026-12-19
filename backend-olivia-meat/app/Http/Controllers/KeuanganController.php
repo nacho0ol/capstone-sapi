@@ -291,24 +291,27 @@ class KeuanganController extends Controller
 
     public function updateNotifikasi(Request $request)
     {
-        $request->validate([
-            'is_notif_aktif' => 'required|boolean',
-            'telegram_bot_token' => 'nullable|string',
-            'telegram_chat_id' => 'nullable|string',
-            'h_minus_notifikasi' => 'nullable|array',
-            'template_tagihan' => 'required|string',
-            'batas_toleransi_global' => 'nullable|integer|min:0'
+        $validated = $request->validate([
+            'is_notif_aktif'         => 'required|boolean',
+            'telegram_bot_token'     => 'nullable|string',
+            'telegram_chat_id'       => 'nullable|string',
+            'h_minus_notifikasi'     => 'nullable|array',
+            'template_tagihan'       => 'required|string',
+            'batas_toleransi_global' => 'nullable|integer|min:0',
         ]);
 
         $pengaturan = PengaturanSistem::first() ?? new PengaturanSistem();
 
-        $pengaturan->is_notif_aktif = $request->is_notif_aktif;
-        $pengaturan->telegram_bot_token = $request->telegram_bot_token;
-        $pengaturan->telegram_chat_id = $request->telegram_chat_id;
-        $pengaturan->h_minus_notifikasi = $request->h_minus_notifikasi;
-        $pengaturan->template_tagihan = $request->template_tagihan;
+        $botToken = trim((string) ($validated['telegram_bot_token'] ?? ''));
+        $chatId = trim((string) ($validated['telegram_chat_id'] ?? ''));
+
+        $pengaturan->is_notif_aktif = (int) $validated['is_notif_aktif'];
+        $pengaturan->telegram_bot_token = $botToken !== '' ? $botToken : null;
+        $pengaturan->telegram_chat_id = $chatId !== '' ? $chatId : null;
+        $pengaturan->h_minus_notifikasi = $validated['h_minus_notifikasi'] ?? null;
+        $pengaturan->template_tagihan = $validated['template_tagihan'];
         if ($request->filled('batas_toleransi_global')) {
-            $pengaturan->batas_toleransi_global = $request->batas_toleransi_global;
+            $pengaturan->batas_toleransi_global = $validated['batas_toleransi_global'];
         }
 
         $pengaturan->save();
@@ -319,7 +322,11 @@ class KeuanganController extends Controller
     public function testNotifikasi()
     {
         $pengaturan = PengaturanSistem::first();
-        if (!$pengaturan || empty($pengaturan->telegram_bot_token) || empty($pengaturan->telegram_chat_id)) {
+        if (
+            !$pengaturan ||
+            empty(trim((string) $pengaturan->telegram_bot_token)) ||
+            empty(trim((string) $pengaturan->telegram_chat_id))
+        ) {
             return redirect()->back()->with('error', 'Silakan isi dan simpan Token Bot & Chat ID terlebih dahulu sebelum tes.');
         }
 
@@ -328,9 +335,9 @@ class KeuanganController extends Controller
 
         if ($hasil['success']) {
             return redirect()->back()->with('success', '✅ Sukses! Pesan tes berhasil dikirim ke akun Telegram Anda.');
-        } else {
-            return redirect()->back()->with('error', '❌ ' . $hasil['message'] . '. Pastikan Anda sudah membuka bot di Telegram dan menekan tombol START.');
         }
+
+        return redirect()->back()->with('error', '❌ ' . $hasil['message']);
     }
 
     public function kirimPengingatManual()
